@@ -1,0 +1,6 @@
+{
+  "name": "Bicara & Isyarat Pintar",
+  "description": "Media pembelajaran interaktif murid tunarungu untuk deteksi benda sekitar, ejaan bahasa isyarat SIBI, panduan gerak bibir, dan latihan pengucapan dengan Google Gemini AI.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
