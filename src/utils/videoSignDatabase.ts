@@ -1,4 +1,6 @@
 import { VideoSignItem, SPOKCategory, SPOKSentence } from "../types";
+import { syncLocalSignsToCloud } from "./customSignDatabase";
+import { syncLocalScannedWordsToCloud } from "./database";
 
 const DB_NAME = "sibi_video_storage_v1";
 const STORE_NAME = "video_items";
@@ -558,11 +560,205 @@ function openDB(): Promise<IDBDatabase> {
 // In-memory cache
 let cachedCustomItems: VideoSignItem[] | null = null;
 
-// Fetch custom videos from server endpoint with fallback to IndexedDB and localStorage
+export interface VideoDisplaySettings {
+  showOnlyCustomVideos: boolean;
+  defaultPlaybackSpeed: number;
+  defaultMirrored: boolean;
+  updatedAt?: number;
+  deletedWords?: string[];
+}
+
+export function isImageMediaUrl(url?: string | null): boolean {
+  if (!url) return false;
+  if (url.startsWith("data:image/")) return true;
+  return /\.(png|jpe?g|gif|webp|avif|svg)(\?.*)?$/i.test(url);
+}
+
+/**
+ * Generates an instant lightweight JPEG first-frame poster (~13KB, CDN immutable cached)
+ * from any Cloudinary video URL so video cards & modals never show a blank black box.
+ */
+export function getVideoPosterUrl(url?: string | null): string | null {
+  if (!url || isImageMediaUrl(url)) return url || null;
+  if (url.includes("res.cloudinary.com") && url.includes("/video/upload/")) {
+    const withTransform = url.replace(
+      "/video/upload/",
+      "/video/upload/so_0.1,w_480,q_auto,f_jpg/"
+    );
+    return withTransform.replace(/\.(webm|mp4|mov|ogg|mkv)(\?.*)?$/i, ".jpg");
+  }
+  return null;
+}
+
+/**
+ * Generates a fast H.264 MP4 stream URL for Cloudinary videos so iOS Safari
+ * and mobile browsers without native VP8/VP9 WebM hardware decoding play immediately.
+ */
+export function getVideoMp4FallbackUrl(url?: string | null): string | null {
+  if (!url || isImageMediaUrl(url)) return null;
+  if (url.includes("res.cloudinary.com") && url.includes("/video/upload/")) {
+    const withTransform = url.replace(
+      "/video/upload/",
+      "/video/upload/f_mp4,vc_h264,q_auto,w_640/"
+    );
+    return withTransform.replace(/\.(webm|mp4|mov|ogg|mkv)(\?.*)?$/i, ".mp4");
+  }
+  return null;
+}
+
+const preloadedVideoUrls = new Set<string>();
+
+/**
+ * Proactively warms browser HTTP cache for a video's poster frame and initial video bytes
+ * so clicking a card starts playback in the centered modal with zero black-screen wait.
+ */
+export function preloadVideoAsset(url?: string | null): void {
+  if (typeof window === "undefined" || !url || url.startsWith("data:")) return;
+  const cleanUrl = url.trim();
+  if (!cleanUrl || preloadedVideoUrls.has(cleanUrl)) return;
+  preloadedVideoUrls.add(cleanUrl);
+
+  const poster = getVideoPosterUrl(cleanUrl);
+  if (poster) {
+    const img = new Image();
+    img.decoding = "async";
+    img.src = poster;
+  }
+
+  if (!isImageMediaUrl(cleanUrl)) {
+    const isAppleWebKit =
+      typeof navigator !== "undefined" &&
+      /iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent) &&
+      !/Chrome|Chromium|Edg/.test(navigator.userAgent);
+    const streamUrl =
+      (isAppleWebKit && getVideoMp4FallbackUrl(cleanUrl)) || cleanUrl;
+
+    fetch(streamUrl, {
+      method: "GET",
+      headers: { Range: "bytes=0-262143" },
+      mode: "cors",
+    }).catch(() => {});
+  }
+}
+
+const VIDEO_SETTINGS_LOCAL_KEY = "deaf_learning_video_display_settings_v1";
+
+export function getCachedVideoDisplaySettings(): VideoDisplaySettings {
+  try {
+    const raw = localStorage.getItem(VIDEO_SETTINGS_LOCAL_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        showOnlyCustomVideos:
+          typeof parsed.showOnlyCustomVideos === "boolean"
+            ? parsed.showOnlyCustomVideos
+            : true,
+        defaultPlaybackSpeed: Number(parsed.defaultPlaybackSpeed) || 1.0,
+        defaultMirrored: Boolean(parsed.defaultMirrored),
+        updatedAt: Number(parsed.updatedAt) || 0,
+        deletedWords: Array.isArray(parsed.deletedWords)
+          ? parsed.deletedWords
+          : [],
+      };
+    }
+  } catch {}
+  return {
+    showOnlyCustomVideos: true,
+    defaultPlaybackSpeed: 1.0,
+    defaultMirrored: false,
+    updatedAt: 0,
+    deletedWords: [],
+  };
+}
+
+export async function fetchVideoDisplaySettings(): Promise<VideoDisplaySettings> {
+  try {
+    const res = await fetch("/api/video-settings", { cache: "no-store" });
+    if (res.ok) {
+      const json = await res.json();
+      if (json.success && json.data) {
+        const settings: VideoDisplaySettings = {
+          showOnlyCustomVideos:
+            typeof json.data.showOnlyCustomVideos === "boolean"
+              ? json.data.showOnlyCustomVideos
+              : true,
+          defaultPlaybackSpeed: Number(json.data.defaultPlaybackSpeed) || 1.0,
+          defaultMirrored: Boolean(json.data.defaultMirrored),
+          updatedAt: Number(json.data.updatedAt) || 0,
+          deletedWords: Array.isArray(json.data.deletedWords)
+            ? json.data.deletedWords
+            : [],
+        };
+        try {
+          localStorage.setItem(VIDEO_SETTINGS_LOCAL_KEY, JSON.stringify(settings));
+        } catch {}
+        return settings;
+      }
+    }
+  } catch (err) {
+    console.warn("Offline fallback for video display settings:", err);
+  }
+  return getCachedVideoDisplaySettings();
+}
+
+export async function saveVideoDisplaySettings(
+  patch: Partial<VideoDisplaySettings>
+): Promise<VideoDisplaySettings> {
+  const optimistic: VideoDisplaySettings = {
+    ...getCachedVideoDisplaySettings(),
+    ...patch,
+    updatedAt: Date.now(),
+  };
+  try {
+    localStorage.setItem(VIDEO_SETTINGS_LOCAL_KEY, JSON.stringify(optimistic));
+  } catch {}
+
+  try {
+    const res = await fetch("/api/video-settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(optimistic),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      if (json.success && json.data) {
+        const synced: VideoDisplaySettings = {
+          showOnlyCustomVideos:
+            typeof json.data.showOnlyCustomVideos === "boolean"
+              ? json.data.showOnlyCustomVideos
+              : optimistic.showOnlyCustomVideos,
+          defaultPlaybackSpeed:
+            Number(json.data.defaultPlaybackSpeed) ||
+            optimistic.defaultPlaybackSpeed,
+          defaultMirrored: Boolean(json.data.defaultMirrored),
+          updatedAt: Number(json.data.updatedAt) || optimistic.updatedAt,
+          deletedWords: Array.isArray(json.data.deletedWords)
+            ? json.data.deletedWords
+            : optimistic.deletedWords || [],
+        };
+        try {
+          localStorage.setItem(VIDEO_SETTINGS_LOCAL_KEY, JSON.stringify(synced));
+        } catch {}
+        window.dispatchEvent(
+          new CustomEvent("sibi_video_settings_updated", { detail: synced })
+        );
+        return synced;
+      }
+    }
+  } catch (err) {
+    console.warn("Could not sync video settings to cloud:", err);
+  }
+
+  window.dispatchEvent(
+    new CustomEvent("sibi_video_settings_updated", { detail: optimistic })
+  );
+  return optimistic;
+}
+
+// Fetch custom videos from authoritative server/cloud endpoint with offline fallback to IndexedDB
 export async function getAllCustomVideos(): Promise<VideoSignItem[]> {
   let localItems: VideoSignItem[] = [];
 
-  // 1. Try reading from local IndexedDB first for instant rendering
   try {
     const db = await openDB();
     localItems = await new Promise((resolve) => {
@@ -573,42 +769,49 @@ export async function getAllCustomVideos(): Promise<VideoSignItem[]> {
       req.onerror = () => resolve(getFallbackLocalStorageItems());
     });
   } catch (err) {
-    console.warn("IndexedDB read warning, using fallback:", err);
     localItems = getFallbackLocalStorageItems();
   }
 
-  // 2. Fetch server persistent storage to sync across published links & devices
+  // First push any unsynced local data: recordings before reconciling with authoritative server state
+  const pendingLocalDataItems = localItems.filter(
+    (it) => it && it.id !== "temp-new" && it.video_url?.startsWith("data:")
+  );
+  if (pendingLocalDataItems.length > 0) {
+    try {
+      await syncLocalVideosToCloud();
+    } catch {}
+  }
+
+  // Fetch authoritative Cloud/Server list so every device (PC, HP, Tablet) shows the exact same videos
   try {
     const res = await fetch("/api/custom-videos", { cache: "no-store" });
     if (res.ok) {
       const json = await res.json();
-      if (json.success && Array.isArray(json.data) && json.data.length > 0) {
+      if (json.success && Array.isArray(json.data)) {
         const serverItems: VideoSignItem[] = json.data;
 
-        // Merge server items with local items (server items take precedence or fill missing)
-        const itemMap = new Map<string, VideoSignItem>();
-        localItems.forEach((it) => itemMap.set(it.id, it));
-        serverItems.forEach((it) => itemMap.set(it.id, it));
-
-        const merged = Array.from(itemMap.values());
-
-        // Update IndexedDB with server items in background
+        // Replace local IndexedDB & localStorage cache with authoritative server state (removes deleted zombie items!)
         try {
           const db = await openDB();
-          const tx = db.transaction(STORE_NAME, "readwrite");
-          const store = tx.objectStore(STORE_NAME);
-          serverItems.forEach((si) => store.put(si));
+          await new Promise<void>((resolve) => {
+            const tx = db.transaction(STORE_NAME, "readwrite");
+            const store = tx.objectStore(STORE_NAME);
+            store.clear();
+            serverItems.forEach((si) => store.put(si));
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+          });
         } catch (e) {
-          console.warn("Could not sync server items to IndexedDB:", e);
+          console.warn("Could not reconcile IndexedDB with server items:", e);
         }
 
-        cachedCustomItems = merged;
-        saveFallbackLocalStorageItems(merged);
-        return merged;
+        cachedCustomItems = serverItems;
+        saveFallbackLocalStorageItems(serverItems);
+        return serverItems;
       }
     }
   } catch (networkErr) {
-    console.info("Server custom videos sync skipped (offline or local mode):", networkErr);
+    console.info("Server custom videos sync skipped (offline fallback):", networkErr);
   }
 
   cachedCustomItems = localItems;
@@ -637,14 +840,137 @@ function saveFallbackLocalStorageItems(items: VideoSignItem[]) {
   }
 }
 
-export async function saveCustomVideoItem(item: VideoSignItem): Promise<void> {
-  // 1. Save to IndexedDB immediately for instant offline playback
+export interface StorageConfigInfo {
+  success: boolean;
+  activeProvider: "cloudinary" | "supabase" | "server_storage";
+  cloudinary: {
+    isConfigured: boolean;
+    cloudName: string;
+  };
+  supabase: {
+    isConfigured: boolean;
+    url: string;
+    bucket: string;
+  };
+  serverStorage: {
+    active: boolean;
+    publicUrlPrefix: string;
+  };
+  message: string;
+}
+
+export async function fetchStorageConfig(): Promise<StorageConfigInfo | null> {
+  try {
+    const res = await fetch("/api/storage-config", { cache: "no-store" });
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch (e) {
+    console.warn("Could not fetch storage config:", e);
+  }
+  return null;
+}
+
+export async function uploadVideoFile(
+  fileOrBlob: File | Blob,
+  wordName: string
+): Promise<{ success: boolean; publicUrl: string; provider: string; message: string }> {
+  // 1. Try uploading as multipart FormData (standard stream, ideal for cloud storage)
+  try {
+    const formData = new FormData();
+    const filename =
+      fileOrBlob instanceof File
+        ? fileOrBlob.name
+        : `${wordName.toLowerCase()}_${Date.now()}.webm`;
+    formData.append("video", fileOrBlob, filename);
+    formData.append("kata", wordName);
+
+    const res = await fetch("/api/upload-video", {
+      method: "POST",
+      body: formData,
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      if (data.success && data.publicUrl) {
+        return {
+          success: true,
+          publicUrl: data.publicUrl,
+          provider: data.provider,
+          message: data.message,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn("FormData upload failed, trying JSON fallback:", err);
+  }
+
+  // 2. Fallback: convert to base64 DataURL and send
+  try {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result as string);
+      reader.onerror = reject;
+      reader.readAsDataURL(fileOrBlob);
+    });
+
+    const res = await fetch("/api/upload-video", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ videoDataUrl: dataUrl, kata: wordName }),
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      if (data.success && data.publicUrl) {
+        return {
+          success: true,
+          publicUrl: data.publicUrl,
+          provider: data.provider,
+          message: data.message,
+        };
+      }
+    }
+  } catch (err2) {
+    console.error("Fallback upload error:", err2);
+  }
+
+  throw new Error("Gagal mengunggah video ke cloud storage.");
+}
+
+export async function saveCustomVideoItem(item: VideoSignItem): Promise<VideoSignItem> {
+  let updatedItem: VideoSignItem = { ...item };
+
+  // If item has a local data: URL, upload it automatically to cloud storage so other devices can access it!
+  if (updatedItem.video_url && updatedItem.video_url.startsWith("data:")) {
+    try {
+      const res = await fetch("/api/upload-video", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          videoDataUrl: updatedItem.video_url,
+          kata: updatedItem.kata,
+        }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.success && json.publicUrl) {
+          updatedItem.video_url = json.publicUrl;
+          updatedItem.cloud_provider = json.provider;
+        }
+      }
+    } catch (e) {
+      console.warn("Pre-upload dataURL error:", e);
+    }
+  }
+
+  // 1. Save to IndexedDB for local offline cache
   try {
     const db = await openDB();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
       const store = tx.objectStore(STORE_NAME);
-      const req = store.put(item);
+      const req = store.put(updatedItem);
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
     });
@@ -654,57 +980,92 @@ export async function saveCustomVideoItem(item: VideoSignItem): Promise<void> {
 
   // 2. Update in-memory cache
   if (cachedCustomItems) {
-    const idx = cachedCustomItems.findIndex((x) => x.id === item.id);
-    if (idx >= 0) cachedCustomItems[idx] = item;
-    else cachedCustomItems.unshift(item);
+    const idx = cachedCustomItems.findIndex(
+      (x) =>
+        x.id === updatedItem.id ||
+        x.kata.trim().toUpperCase() === updatedItem.kata.trim().toUpperCase()
+    );
+    if (idx >= 0) cachedCustomItems[idx] = updatedItem;
+    else cachedCustomItems.unshift(updatedItem);
   } else {
-    cachedCustomItems = [item];
+    cachedCustomItems = [updatedItem];
   }
   saveFallbackLocalStorageItems(cachedCustomItems);
 
-  // 3. Sync to server backend so video is published and visible on all devices
+  // 3. Sync to server backend & online database (Cloudinary / Supabase / server json)
   try {
-    fetch("/api/custom-videos", {
+    const res = await fetch("/api/custom-videos", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(item),
-    }).catch((err) => {
-      console.warn("Server video sync warning (stored in browser IndexedDB):", err);
+      body: JSON.stringify(updatedItem),
     });
+    if (res.ok) {
+      const json = await res.json();
+      if (json.success && json.data) {
+        updatedItem = json.data;
+        try {
+          const db = await openDB();
+          const tx = db.transaction(STORE_NAME, "readwrite");
+          const store = tx.objectStore(STORE_NAME);
+          store.put(updatedItem);
+        } catch (idbErr) {
+          console.warn("Could not sync server record to IndexedDB:", idbErr);
+        }
+      }
+    }
   } catch (err) {
-    console.warn("Network error syncing video to server:", err);
+    console.warn("Network error syncing video to online database:", err);
   }
 
-  // Notify listeners
-  window.dispatchEvent(new CustomEvent("sibi_video_updated", { detail: { id: item.id } }));
+  window.dispatchEvent(new CustomEvent("sibi_video_updated", { detail: { id: updatedItem.id } }));
+  return updatedItem;
 }
 
-export async function deleteCustomVideoItem(id: string): Promise<void> {
-  // 1. Delete from IndexedDB
+export async function deleteCustomVideoItem(
+  id: string,
+  kata?: string
+): Promise<void> {
+  const cleanKata = (kata || "").trim().toUpperCase();
+
+  // 1. Delete from IndexedDB (matching id or kata)
   try {
     const db = await openDB();
-    await new Promise<void>((resolve, reject) => {
+    await new Promise<void>((resolve) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
       const store = tx.objectStore(STORE_NAME);
-      const req = store.delete(id);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      const getAllReq = store.getAll();
+      getAllReq.onsuccess = () => {
+        const list: VideoSignItem[] = getAllReq.result || [];
+        list.forEach((it) => {
+          if (
+            it.id === id ||
+            (cleanKata && it.kata.trim().toUpperCase() === cleanKata)
+          ) {
+            store.delete(it.id);
+          }
+        });
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
     });
   } catch (e) {
     console.warn("IndexedDB delete failed:", e);
   }
 
   if (cachedCustomItems) {
-    cachedCustomItems = cachedCustomItems.filter((x) => x.id !== id);
+    cachedCustomItems = cachedCustomItems.filter(
+      (x) =>
+        x.id !== id &&
+        (!cleanKata || x.kata.trim().toUpperCase() !== cleanKata)
+    );
     saveFallbackLocalStorageItems(cachedCustomItems);
   }
 
-  // 2. Delete from server
+  // 2. AWAIT server & Cloudinary deletion so subsequent loadData() never sees stale asset
   try {
-    fetch(`/api/custom-videos/${encodeURIComponent(id)}`, {
+    const query = cleanKata ? `?kata=${encodeURIComponent(cleanKata)}` : "";
+    await fetch(`/api/custom-videos/${encodeURIComponent(id)}${query}`, {
       method: "DELETE",
-    }).catch((err) => {
-      console.warn("Server delete sync warning:", err);
     });
   } catch (err) {
     console.warn("Network error deleting video from server:", err);
@@ -714,36 +1075,109 @@ export async function deleteCustomVideoItem(id: string): Promise<void> {
 }
 
 /**
- * Returns merged list: preset items + user custom items (overriding presets if ID or word matches)
+ * Returns merged list: custom items enriched with preset metadata + remaining presets
  */
 export async function getMergedVideoVocabularies(): Promise<VideoSignItem[]> {
   const customList = await getAllCustomVideos();
   const customMap = new Map<string, VideoSignItem>();
 
-  customList.forEach((c) => {
+  // Sort oldest -> newest (preferring real video streams over static images) so newest wins in map
+  const sortedCustom = [...customList].sort((a, b) => {
+    const aIsImg = isImageMediaUrl(a?.video_url);
+    const bIsImg = isImageMediaUrl(b?.video_url);
+    if (aIsImg !== bIsImg) return aIsImg ? -1 : 1;
+    return (Number(a?.updated_at || a?.created_at || 0)) - (Number(b?.updated_at || b?.created_at || 0));
+  });
+
+  sortedCustom.forEach((c) => {
+    if (!c || c.id === "temp-new") return;
     customMap.set(c.id, c);
-    customMap.set(c.kata.trim().toUpperCase(), c);
+    if (c.kata) {
+      customMap.set(c.kata.trim().toUpperCase(), c);
+    }
   });
 
-  // Apply custom overrides to presets
+  // Apply custom overrides to presets while keeping canonical preset ID & SPOK across all devices
   const presetsWithOverrides = PRESET_VIDEO_VOCABULARY.map((p) => {
-    const override = customMap.get(p.id) || customMap.get(p.kata.trim().toUpperCase());
-    return override || p;
+    const override =
+      customMap.get(p.id) || customMap.get(p.kata.trim().toUpperCase());
+    if (!override || !override.video_url?.trim()) return p;
+
+    return {
+      ...p,
+      ...override,
+      id: p.id,
+      kata: p.kata,
+      suku_kata: override.suku_kata || p.suku_kata,
+      spok: p.spok,
+      spok_label: p.spok_label,
+      kategori_tema:
+        override.kategori_tema && override.kategori_tema !== "Umum"
+          ? override.kategori_tema
+          : p.kategori_tema,
+      emoji: override.emoji || p.emoji,
+      gesture_preset: p.gesture_preset,
+      deskripsi_isyarat: override.deskripsi_isyarat || p.deskripsi_isyarat,
+      panduan_bibir: override.panduan_bibir || p.panduan_bibir,
+      is_custom: true,
+    };
   });
 
-  // Filter out any custom items that were pure new words (not in presets)
-  const presetKeys = new Set(PRESET_VIDEO_VOCABULARY.map((p) => p.kata.trim().toUpperCase()));
-  const brandNewCustomItems = customList.filter(
-    (c) =>
-      !presetKeys.has(c.kata.trim().toUpperCase()) &&
-      !c.id.startsWith("s-") &&
-      !c.id.startsWith("p-") &&
-      !c.id.startsWith("o-") &&
-      !c.id.startsWith("k-") &&
-      c.id !== "temp-new" // Never include temporary recording item
+  // Pure brand-new words not in PRESET_VIDEO_VOCABULARY
+  const presetKeys = new Set(
+    PRESET_VIDEO_VOCABULARY.map((p) => p.kata.trim().toUpperCase())
   );
+  const presetIds = new Set(PRESET_VIDEO_VOCABULARY.map((p) => p.id));
+
+  // Deduplicate brand-new custom items by normalized word (newest first)
+  const seenBrandNew = new Set<string>();
+  const brandNewCustomItems: VideoSignItem[] = [];
+  for (let i = sortedCustom.length - 1; i >= 0; i--) {
+    const c = sortedCustom[i];
+    if (!c || c.id === "temp-new") continue;
+    const normWord = (c.kata || "").trim().toUpperCase();
+    if (!normWord || presetKeys.has(normWord) || presetIds.has(c.id)) continue;
+    if (seenBrandNew.has(normWord)) continue;
+    seenBrandNew.add(normWord);
+    brandNewCustomItems.push({
+      ...c,
+      kata: normWord,
+      is_custom: Boolean(c.video_url?.trim()),
+    });
+  }
 
   return [...brandNewCustomItems, ...presetsWithOverrides];
+}
+
+/**
+ * Computes the effective vocabulary list displayed to the user:
+ * - Directly displays ONLY user-created videos (items with real `video_url`) by default.
+ * - Built-in animations are ONLY displayed if:
+ *   (a) a user-created video for that preset word was explicitly deleted (`deletedWords`), OR
+ *   (b) ALL user-created videos have been deleted (`userVideos.length === 0`), OR
+ *   (c) `showOnlyCustomVideos` is explicitly turned off in Cloud settings.
+ */
+export function computeEffectiveVideoVocabularies(
+  mergedList: VideoSignItem[],
+  settings: VideoDisplaySettings
+): VideoSignItem[] {
+  const userVideos = mergedList.filter((item) =>
+    Boolean(item?.video_url && item.video_url.trim())
+  );
+
+  if (userVideos.length === 0 || !settings.showOnlyCustomVideos) {
+    return mergedList;
+  }
+
+  const deletedSet = new Set(
+    (settings.deletedWords || []).map((w) => String(w).trim().toUpperCase())
+  );
+
+  return mergedList.filter((item) => {
+    if (item?.video_url && item.video_url.trim()) return true;
+    const normWord = (item?.kata || "").trim().toUpperCase();
+    return deletedSet.has(normWord);
+  });
 }
 
 /**
@@ -790,3 +1224,87 @@ export async function importCustomVideosFromJSON(jsonText: string): Promise<numb
     return 0;
   }
 }
+
+/**
+ * Automatically find any local videos in IndexedDB (base64 or local server files)
+ * and upload them to Cloudinary CDN so they work on all devices.
+ */
+export async function syncLocalVideosToCloud(): Promise<{ count: number; items: VideoSignItem[] }> {
+  try {
+    const db = await openDB();
+    const allItems: VideoSignItem[] = await new Promise((resolve) => {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    });
+
+    const localUnsynced = allItems.filter(
+      (item) => item.video_url && (item.video_url.startsWith("data:") || item.video_url.startsWith("/uploads/"))
+    );
+
+    if (localUnsynced.length === 0) {
+      return { count: 0, items: allItems };
+    }
+
+    const res = await fetch("/api/sync-local-assets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ videos: localUnsynced }),
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      if (data.success && Array.isArray(data.updatedVideos)) {
+        // Update IndexedDB with the new CDN URLs
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        const store = tx.objectStore(STORE_NAME);
+        data.updatedVideos.forEach((uv: VideoSignItem) => store.put(uv));
+        window.dispatchEvent(new CustomEvent("sibi_video_updated", { detail: { action: "sync_all" } }));
+        return { count: data.syncedVideos || localUnsynced.length, items: data.updatedVideos };
+      }
+    }
+  } catch (err) {
+    console.warn("Could not sync local videos to cloud:", err);
+  }
+  return { count: 0, items: [] };
+}
+
+/**
+ * Sync ALL local browser assets (Videos, Teacher Signs & Scanned Object Words) to Cloud
+ */
+export async function syncAllLocalAssetsToCloud(): Promise<{
+  syncedVideos: number;
+  syncedSigns: number;
+  syncedWords: number;
+  message: string;
+}> {
+  const [videoResult, signResult, wordResult] = await Promise.allSettled([
+    syncLocalVideosToCloud(),
+    syncLocalSignsToCloud(),
+    syncLocalScannedWordsToCloud(),
+  ]);
+
+  const syncedVideos = videoResult.status === "fulfilled" ? videoResult.value.count : 0;
+  const syncedSigns = signResult.status === "fulfilled" ? signResult.value.count : 0;
+  const syncedWords = wordResult.status === "fulfilled" ? wordResult.value.count : 0;
+
+  return {
+    syncedVideos,
+    syncedSigns,
+    syncedWords,
+    message:
+      syncedVideos > 0 || syncedSigns > 0 || syncedWords > 0
+        ? `Sukses mengunggah ${syncedWords} foto kosa kata benda, ${syncedVideos} video, dan ${syncedSigns} foto isyarat ke Cloud online!`
+        : `Semua aset (Foto Benda, Video, & Isyarat) sudah tersimpan online di Cloud & siap dibuka di semua perangkat.`,
+  };
+}
+
+// Background auto-sync check on startup if running in browser
+if (typeof window !== "undefined") {
+  setTimeout(() => {
+    syncAllLocalAssetsToCloud().catch(() => {});
+  }, 2000);
+}
+

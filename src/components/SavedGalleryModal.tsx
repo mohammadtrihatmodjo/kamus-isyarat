@@ -1,4 +1,5 @@
 import React from "react";
+import { createPortal } from "react-dom";
 import { X, Trash2, Volume2, Sparkles, BookOpen, Clock } from "lucide-react";
 import { IdentifiedObject } from "../types";
 import { speakWordIndonesian, playPopSound, triggerHaptic } from "../utils/audioUtils";
@@ -18,10 +19,12 @@ export const SavedGalleryModal: React.FC<SavedGalleryModalProps> = ({
   onSelectItem,
   onClearHistory,
 }) => {
-  if (!isOpen) return null;
+  const [confirmClear, setConfirmClear] = React.useState(false);
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-sm animate-fadeIn">
+  if (!isOpen || typeof document === "undefined") return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[110] flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-sm animate-fadeIn">
       <div className="relative w-full max-w-lg max-h-[85vh] bg-white rounded-[2.5rem] sm:rounded-[3rem] p-6 sm:p-8 shadow-2xl border-4 border-blue-200 flex flex-col overflow-hidden">
         {/* Close Button */}
         <button
@@ -121,17 +124,33 @@ export const SavedGalleryModal: React.FC<SavedGalleryModalProps> = ({
 
         {/* Footer */}
         {savedItems.length > 0 && (
-          <div className="mt-4 pt-3 border-t border-slate-200 flex justify-between items-center">
-            <button
-              onClick={() => {
-                if (confirm("Hapus semua riwayat kata tersimpan?")) {
-                  onClearHistory();
-                }
-              }}
-              className="text-xs font-bold text-red-600 hover:text-red-700 flex items-center gap-1 px-2 py-1 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" /> Hapus Semua
-            </button>
+          <div className="mt-4 pt-3 border-t border-slate-200 flex justify-between items-center gap-2">
+            {confirmClear ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => {
+                    onClearHistory();
+                    setConfirmClear(false);
+                  }}
+                  className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  Ya, Hapus
+                </button>
+                <button
+                  onClick={() => setConfirmClear(false)}
+                  className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => setConfirmClear(true)}
+                className="text-xs font-bold text-red-600 hover:text-red-700 flex items-center gap-1 px-2 py-1 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Hapus Semua
+              </button>
+            )}
             <button
               onClick={onClose}
               className="px-5 py-2 bg-blue-900 hover:bg-blue-800 text-white text-xs font-bold rounded-xl cursor-pointer"
@@ -141,6 +160,7 @@ export const SavedGalleryModal: React.FC<SavedGalleryModalProps> = ({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

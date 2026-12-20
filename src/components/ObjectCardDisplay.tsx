@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   Volume2,
   Mic,
@@ -44,6 +44,11 @@ export const ObjectCardDisplay: React.FC<ObjectCardDisplayProps> = ({
   const [zoomScale, setZoomScale] = useState<number>(1);
   const [imageError, setImageError] = useState<boolean>(false);
 
+  useEffect(() => {
+    setSelectedLetterIndex(0);
+    setImageError(false);
+  }, [objectData.nama, objectData.timestamp]);
+
   const currentLetter = letters[selectedLetterIndex] || letters[0] || "A";
   const letterGuide = ALPHABET_GUIDES[currentLetter] || ALPHABET_GUIDES["A"];
 
@@ -82,45 +87,51 @@ export const ObjectCardDisplay: React.FC<ObjectCardDisplayProps> = ({
   };
 
   return (
-    <div className="w-full bg-white rounded-3xl p-4 sm:p-6 border-2 border-blue-200 shadow-sm transition-all flex flex-col gap-4 sm:gap-5">
+    <div className="w-full bg-white rounded-2xl sm:rounded-3xl p-3.5 sm:p-6 border border-blue-200 shadow-2xs transition-all flex flex-col gap-3.5 sm:gap-5">
       {/* 1. TOP HEADER: Category Pill & Save Action */}
-      <div className="flex items-center justify-between gap-2 border-b border-blue-100 pb-3">
-        <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-100 text-blue-800 font-black text-xs rounded-full uppercase tracking-wider">
-          <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-          {objectData.kategori || "Benda Sekitar"}
+      <div className="flex items-center justify-between gap-2 border-b border-blue-100 pb-2.5 sm:pb-3">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-blue-100 text-blue-800 font-black text-[11px] sm:text-xs rounded-full uppercase tracking-wider">
+          <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+          <span className="truncate">{objectData.kategori || "Benda Sekitar"}</span>
         </span>
 
         {onSaveToHistory && (
           <button
             onClick={onSaveToHistory}
-            className={`flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
+            className={`flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl transition-all cursor-pointer shrink-0 ${
               isSaved
                 ? "bg-green-100 text-green-800 border border-green-300 font-black"
                 : "bg-slate-50 hover:bg-blue-50 text-slate-700 border border-slate-200"
             }`}
           >
             {isSaved ? <Check className="w-3.5 h-3.5" /> : <BookmarkPlus className="w-3.5 h-3.5" />}
-            {isSaved ? "Tersimpan di Database" : "Simpan Kata"}
+            <span>{isSaved ? "Tersimpan" : "Simpan"}</span>
           </button>
         )}
       </div>
 
-      {/* 2. PROMINENT LARGE OBJECT VISUAL (DI ATAS EJAAN KATA AGAR ANAK JELAS & TIDAK BINGUNG) */}
+      {/* 2. PROMINENT OBJECT VISUAL (PROPORTIONAL ON MOBILE & DESKTOP) */}
       <div className="w-full flex flex-col gap-1.5">
         <div className="flex items-center justify-between px-1">
-          <span className="text-[11px] font-black text-blue-900 uppercase tracking-wider flex items-center gap-1.5">
-            <Eye className="w-3.5 h-3.5 text-blue-600" />
-            BENDA YANG SEDANG DIPELAJARI:
+          <span className="text-[10px] sm:text-[11px] font-black text-blue-900 uppercase tracking-wider flex items-center gap-1.5">
+            <Eye className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+            <span>Benda yang Dipelajari:</span>
           </span>
-          <span className="text-[11px] font-bold text-blue-500">
-            Ketuk gambar untuk perbesar
+          <span className="text-[10px] sm:text-[11px] font-black text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200 flex items-center gap-1">
+            <Mic className="w-3 h-3 text-emerald-600 animate-pulse" />
+            <span>Ketuk foto untuk latihan bicara</span>
           </span>
         </div>
 
-        {/* Large Image Frame with Rounded Borders, Shadow, and Interactive Overlays */}
+        {/* Image Frame - Directly triggers pronunciation practice when clicked */}
         <div
-          onClick={() => handleOpenLightbox()}
-          className="relative w-full h-60 sm:h-72 md:h-80 rounded-2xl sm:rounded-3xl overflow-hidden bg-gradient-to-br from-blue-900/10 via-slate-100 to-yellow-50 border-3 border-blue-300 shadow-md group cursor-pointer select-none"
+          onClick={() => {
+            triggerHaptic(50);
+            playPopSound();
+            onOpenSpeechPractice();
+          }}
+          title="Ketuk foto untuk langsung berlatih mengucapkan kata ini di Cermin & Teleprompter"
+          className="relative w-full h-44 sm:h-68 md:h-76 rounded-2xl sm:rounded-3xl overflow-hidden bg-gradient-to-br from-blue-900/10 via-slate-100 to-yellow-50 border-2 sm:border-3 border-blue-300 shadow-sm group cursor-pointer select-none ring-2 ring-emerald-400/50 hover:ring-emerald-500 transition-all active:scale-[0.99]"
         >
           {objectData.foto_url && !imageError ? (
             <img
@@ -150,11 +161,17 @@ export const ObjectCardDisplay: React.FC<ObjectCardDisplayProps> = ({
             Foto Benda Nyata
           </div>
 
-          {/* Top-Right Perbesar / Maximize Button */}
+          {/* Center Call-to-Action Pill: Latihan Pengucapan */}
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 bg-emerald-600/95 hover:bg-emerald-500 text-white px-3 sm:px-4 py-1.5 rounded-full text-xs font-black shadow-lg flex items-center gap-1.5 border border-white/30 backdrop-blur-xs transition-transform group-hover:scale-105">
+            <Mic className="w-3.5 h-3.5 text-yellow-300 animate-bounce" />
+            <span>Ketuk untuk Latihan Bicara</span>
+          </div>
+
+          {/* Top-Right Perbesar / Maximize Button (Stop Propagation to only zoom) */}
           <button
             onClick={(e) => handleOpenLightbox(e)}
-            title="Perbesar Tampilan Benda"
-            className="absolute top-3 right-3 p-2 bg-white/90 hover:bg-white text-blue-950 rounded-xl shadow-md border border-blue-200 backdrop-blur-sm active:scale-95 transition-all cursor-pointer flex items-center gap-1 text-xs font-black"
+            title="Perbesar Tampilan Foto"
+            className="absolute top-3 right-3 p-2 bg-white/90 hover:bg-white text-blue-950 rounded-xl shadow-md border border-blue-200 backdrop-blur-sm active:scale-95 transition-all cursor-pointer flex items-center gap-1 text-xs font-black z-10"
           >
             <Maximize2 className="w-4 h-4 text-blue-700" />
             <span className="hidden sm:inline">Perbesar</span>
@@ -164,7 +181,7 @@ export const ObjectCardDisplay: React.FC<ObjectCardDisplayProps> = ({
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/85 via-slate-950/40 to-transparent p-3 sm:p-4 flex items-end justify-between">
             <div>
               <span className="text-[10px] sm:text-xs font-bold text-yellow-300 uppercase tracking-widest block">
-                OBJEK AKTIF
+                OBJEK AKTIF · KETUK UNTUK LATIH
               </span>
               <h3 className="text-2xl sm:text-3xl font-black text-white tracking-wide leading-tight drop-shadow-md">
                 {objectData.nama}
@@ -437,6 +454,19 @@ export const ObjectCardDisplay: React.FC<ObjectCardDisplayProps> = ({
               >
                 <Volume2 className="w-4 h-4" />
                 <span>Bunyikan</span>
+              </button>
+              <button
+                onClick={() => {
+                  setIsLightboxOpen(false);
+                  triggerHaptic(50);
+                  playPopSound();
+                  onOpenSpeechPractice();
+                }}
+                title="Latihan Mengucapkan Kata Ini di Cermin & Teleprompter"
+                className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-600 text-white font-black text-xs rounded-xl flex items-center gap-1.5 cursor-pointer shadow-md active:scale-95 transition-all"
+              >
+                <Mic className="w-4 h-4 text-yellow-300" />
+                <span>Latih Ucapkan</span>
               </button>
               <button
                 onClick={() => setIsLightboxOpen(false)}

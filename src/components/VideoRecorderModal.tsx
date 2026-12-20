@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import {
   Camera,
   X,
@@ -18,7 +19,7 @@ interface VideoRecorderModalProps {
   isOpen: boolean;
   onClose: () => void;
   targetItem: VideoSignItem | null;
-  onSaveVideo: (item: VideoSignItem, videoDataUrl: string) => void;
+  onSaveVideo: (item: VideoSignItem, videoDataUrl: string, videoBlob?: Blob | null) => void;
 }
 
 export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({
@@ -232,7 +233,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({
 
       triggerHaptic(50);
       playPopSound();
-      onSaveVideo(targetItem, finalDataUrl || recordedBlobUrl!);
+      onSaveVideo(targetItem, finalDataUrl || recordedBlobUrl!, recordedBlobRef.current);
       handleClose();
     } catch (err) {
       console.error("Save error:", err);
@@ -253,11 +254,11 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({
     onClose();
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === "undefined") return null;
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
-      <div className="bg-slate-900 border-2 border-slate-700 rounded-3xl max-w-lg w-full overflow-hidden shadow-2xl flex flex-col animate-scaleUp">
+  return createPortal(
+    <div className="fixed inset-0 z-[105] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
+      <div className="bg-slate-900 border-2 border-slate-700 rounded-3xl max-w-lg w-full my-auto overflow-hidden shadow-2xl flex flex-col animate-scaleUp">
         {/* MODAL HEADER */}
         <div className="px-5 py-4 bg-slate-800/90 border-b border-slate-700 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -423,6 +424,7 @@ export const VideoRecorderModal: React.FC<VideoRecorderModalProps> = ({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

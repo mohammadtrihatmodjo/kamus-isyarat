@@ -1,0 +1,56 @@
+[
+  {
+    "id": "sess-1794297396856-rpss",
+    "nama": "Pak Trihatmodjo",
+    "kelas": "Pendidik SLB",
+    "role": "guru",
+    "loginAt": 1794297396856,
+    "lastActiveAt": 1794297396856,
+    "isOnline": true,
+    "perangkat": "Laptop Windows (PC Guru)",
+    "tipePerangkat": "laptop",
+    "os": "Windows 11 Pro",
+    "browser": "Microsoft Edge 123",
+    "resolusiLayar": "1920 x 1080 px",
+    "ipAddress": "127.0.0.1",
+    "userAgent": "node",
+    "totalExercises": 0
+  },
+  {
+    "id": "sess-1794297396834-60g7",
+    "nama": "Dewi Lestari",
+    "kelas": "Kelas 4 SDLB",
+    "role": "murid",
+    "loginAt": 1794297396834,
+    "lastActiveAt": 1794297396864,
+    "isOnline": true,
+    "perangkat": "HP Android (Samsung Galaxy A54)",
+    "tipePerangkat": "hp",
+    "os": "Android 14",
+    "browser": "Chrome Mobile 123",
+    "resolusiLayar": "412 x 915 px",
+    "ipAddress": "127.0.0.1",
+    "userAgent": "node",
+    "totalExercises": 0
+  },
+  {
+    "id": "sess-1794297349155-y976",
+    "nama": "Murid Belajar",
+    "kelas": "Kelas 5 SDLB",
+    "role": "murid",
+    "loginAt": 1794297349170,
+    "lastActiveAt": 1794297349170,
+    "isOnline": true,
+    "totalExercises": 0
+  },
+  {
+    "id": "sess-1792376014027-f1h8",
+    "nama": "Tester",
+    "kelas": "Kelas 8 SMPLB",
+    "role": "murid",
+    "loginAt": 1792376048116,
+    "lastActiveAt": 1792379096959,
+    "isOnline": true,
+    "totalExercises": 1
+  }
+]

@@ -88,27 +88,54 @@ export const SibiDictionaryPage: React.FC<SibiDictionaryPageProps> = ({
 
     const showcase = document.getElementById("sibi-letter-spotlight");
     if (showcase) {
-      showcase.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      showcase.scrollIntoView({ behavior: "smooth", block: "start" });
     }
+  };
+
+  const handleOpenLiveCaptureForLetter = (char: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    triggerHaptic(35);
+    playPopSound();
+    setSelectedLetterKey(char);
+    setIsLiveCaptureOpen(true);
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
 
-    if (file.size > 5 * 1024 * 1024) {
-      alert("Ukuran gambar terlalu besar. Silakan pilih foto di bawah 5MB.");
-      return;
-    }
-
+    const targetLetter = selectedLetterKey;
     const reader = new FileReader();
     reader.onload = (event) => {
       const result = event.target?.result as string;
-      if (result) {
-        setCustomSignForLetter(selectedLetterKey, result);
-        setSaveFeedback(`Foto isyarat untuk huruf "${selectedLetterKey}" berhasil disimpan!`);
-        setTimeout(() => setSaveFeedback(null), 3000);
-      }
+      if (!result) return;
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 440;
+        let w = img.width || 440;
+        let h = img.height || 440;
+        if (w > maxDim || h > maxDim) {
+          if (w > h) {
+            h = Math.round((h * maxDim) / w);
+            w = maxDim;
+          } else {
+            w = Math.round((w * maxDim) / h);
+            h = maxDim;
+          }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        const finalDataUrl = ctx
+          ? (ctx.drawImage(img, 0, 0, w, h), canvas.toDataURL("image/jpeg", 0.88))
+          : result;
+        setCustomSignForLetter(targetLetter, finalDataUrl);
+        setSaveFeedback(`Foto isyarat untuk huruf "${targetLetter}" berhasil disimpan ke database!`);
+        setTimeout(() => setSaveFeedback(null), 3500);
+      };
+      img.src = result;
     };
     reader.readAsDataURL(file);
   };
@@ -147,21 +174,17 @@ export const SibiDictionaryPage: React.FC<SibiDictionaryPageProps> = ({
       />
 
       {/* TOP HERO HEADER BANNER */}
-      <div className="w-full bg-gradient-to-r from-blue-900 via-indigo-900 to-blue-950 text-white rounded-3xl p-5 sm:p-7 shadow-lg border-3 border-yellow-300 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <div className="w-14 h-14 sm:w-16 sm:h-16 bg-yellow-400 text-slate-950 rounded-2xl flex items-center justify-center shadow-lg flex-shrink-0">
-            <Hand className="w-8 h-8 sm:w-9 sm:h-9 stroke-[2.5]" />
+      <div className="w-full bg-gradient-to-r from-blue-900 via-indigo-900 to-blue-950 text-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-md border-2 border-yellow-300 flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4">
+        <div className="flex items-center gap-3 sm:gap-4">
+          <div className="w-11 h-11 sm:w-14 sm:h-14 bg-yellow-400 text-slate-950 rounded-2xl flex items-center justify-center shadow-md flex-shrink-0">
+            <Hand className="w-6 h-6 sm:w-8 sm:h-8 stroke-[2.5]" />
           </div>
           <div>
-            <div className="inline-flex items-center gap-1.5 px-3 py-0.5 bg-yellow-400/20 text-yellow-300 border border-yellow-400/40 rounded-full text-xs font-black uppercase tracking-wider mb-1">
-              <Sparkles className="w-3.5 h-3.5" />
-              Halaman Mandiri Resmi
-            </div>
-            <h2 className="text-2xl sm:text-3xl font-black tracking-tight leading-tight">
+            <h2 className="text-lg sm:text-2xl md:text-3xl font-black tracking-tight leading-tight">
               Kamus Abjad Isyarat SIBI (A - Z)
             </h2>
-            <p className="text-xs sm:text-sm text-blue-200 mt-1 max-w-xl font-medium">
-              Eksplorasi isyarat jari tangan berukuran besar, gerakan bibir, dan panduan getaran laring untuk setiap huruf abjad Indonesia.
+            <p className="text-xs sm:text-sm text-blue-200 mt-0.5 max-w-xl font-medium">
+              Panduan isyarat jari tangan, gerakan bibir, dan getaran suara untuk setiap abjad Indonesia.
             </p>
           </div>
         </div>
@@ -170,7 +193,7 @@ export const SibiDictionaryPage: React.FC<SibiDictionaryPageProps> = ({
         <div className="flex items-center gap-2 flex-wrap">
           <button
             onClick={() => setIsAnimated(!isAnimated)}
-            className={`px-4 py-2 rounded-2xl text-xs font-black flex items-center gap-2 border transition-all cursor-pointer shadow-sm ${
+            className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 border transition-all cursor-pointer ${
               isAnimated
                 ? "bg-emerald-500 hover:bg-emerald-600 border-emerald-400 text-white"
                 : "bg-white/10 hover:bg-white/20 border-white/20 text-white"
@@ -178,57 +201,57 @@ export const SibiDictionaryPage: React.FC<SibiDictionaryPageProps> = ({
             title="Nyalakan atau matikan animasi gerakan jari"
           >
             {isAnimated ? <Play className="w-3.5 h-3.5 fill-white" /> : <Pause className="w-3.5 h-3.5" />}
-            <span>{isAnimated ? "Animasi: Aktif" : "Animasi: Diam"}</span>
+            <span>{isAnimated ? "Animasi Aktif" : "Animasi Diam"}</span>
           </button>
         </div>
       </div>
 
       {saveFeedback && (
-        <div className="p-4 bg-emerald-50 border-2 border-emerald-300 text-emerald-950 rounded-2xl text-xs sm:text-sm font-black flex items-center gap-2.5 animate-fadeIn shadow-sm">
-          <Check className="w-5 h-5 text-emerald-600 flex-shrink-0" />
+        <div className="p-3.5 bg-emerald-50 border border-emerald-300 text-emerald-950 rounded-2xl text-xs sm:text-sm font-black flex items-center gap-2 animate-fadeIn">
+          <Check className="w-4 h-4 text-emerald-600 flex-shrink-0" />
           <span>{saveFeedback}</span>
         </div>
       )}
 
       {/* ========================================================================= */}
-      {/* 1. SPOTLIGHT CARD (TAMPILAN HURUF DIPILIH DENGAN GAMBAR ISYARAT BESAR) */}
+      {/* 1. SPOTLIGHT CARD (TAMPILAN HURUF DIPILIH - FIT MOBILE & DESKTOP)        */}
       {/* ========================================================================= */}
       <div
         id="sibi-letter-spotlight"
-        className="w-full bg-white rounded-3xl p-5 sm:p-7 border-2 border-blue-200 shadow-md flex flex-col gap-6"
+        className="w-full bg-white rounded-2xl sm:rounded-3xl p-3.5 sm:p-6 border border-blue-200 shadow-sm flex flex-col gap-4 sm:gap-6"
       >
         {/* Header Spotlight */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b-2 border-blue-100 pb-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-blue-100 pb-3.5">
           <div className="flex items-center gap-3">
-            <div className="w-16 h-16 sm:w-20 sm:h-20 bg-gradient-to-br from-blue-700 via-indigo-800 to-blue-950 text-white rounded-3xl flex items-center justify-center text-4xl sm:text-5xl font-black font-mono shadow-md border-3 border-yellow-300">
+            <div className="w-13 h-13 sm:w-18 sm:h-18 bg-gradient-to-br from-blue-700 via-indigo-800 to-blue-950 text-white rounded-2xl sm:rounded-3xl flex items-center justify-center text-3xl sm:text-4xl font-black font-mono shadow-sm border-2 border-yellow-300 shrink-0">
               {selectedGuide.letter}
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-xl sm:text-2xl font-black text-blue-950">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-lg sm:text-2xl font-black text-blue-950">
                   {selectedGuide.name}
                 </h3>
                 <span
-                  className={`text-[11px] font-black uppercase px-3 py-1 rounded-full border ${
+                  className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full border ${
                     selectedGuide.type === "vokal"
                       ? "bg-amber-100 text-amber-800 border-amber-300"
                       : "bg-blue-100 text-blue-800 border-blue-300"
                   }`}
                 >
-                  {selectedGuide.type === "vokal" ? "Huruf Vokal (Suara Lepas)" : "Huruf Konsonan"}
+                  {selectedGuide.type === "vokal" ? "Huruf Vokal" : "Konsonan"}
                 </span>
               </div>
-              <p className="text-xs sm:text-sm font-bold text-blue-700 mt-1 flex items-center gap-1.5">
-                <span>Contoh Kata:</span>
-                <span className="underline decoration-yellow-400 font-black text-blue-950 text-base">
+              <p className="text-xs sm:text-sm font-bold text-blue-700 mt-0.5 flex items-center gap-1.5">
+                <span>Contoh:</span>
+                <span className="underline decoration-yellow-400 font-black text-blue-950 text-sm sm:text-base">
                   {selectedGuide.example_word}
                 </span>
               </p>
             </div>
           </div>
 
-          {/* Audio Action Buttons */}
-          <div className="flex items-center gap-2 flex-wrap">
+          {/* Audio & Action Buttons (2-col grid on mobile, inline wrap on sm+) */}
+          <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:flex-wrap">
             <button
               onClick={() => {
                 triggerHaptic(40);
@@ -261,10 +284,10 @@ export const SibiDictionaryPage: React.FC<SibiDictionaryPageProps> = ({
                   onPracticeSignWithCamera(selectedGuide.letter);
                 }}
                 className="px-4 py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-2xl font-black shadow-md flex items-center gap-2 text-xs cursor-pointer active:scale-95 transition-all"
-                title="Latih memperagakan isyarat huruf ini di depan kamera dengan deteksi AI"
+                title="Buka halaman Tebak Bebas Isyarat AI dengan kamera"
               >
                 <Hand className="w-4 h-4 text-yellow-300" />
-                <span>🎯 Latih Isyarat AI</span>
+                <span>Tebak Bebas Isyarat AI</span>
               </button>
             )}
 
@@ -282,64 +305,58 @@ export const SibiDictionaryPage: React.FC<SibiDictionaryPageProps> = ({
           </div>
         </div>
 
-        {/* 2-COLUMN BIG SHOWCASE: Giant Hand Sign (Left) + Detailed Guides (Right) */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          
-          {/* LEFT: GIGANTIC SIBI HAND SIGN DISPLAY (Col 6) */}
-          <div className="lg:col-span-6 bg-gradient-to-b from-amber-50/80 via-white to-blue-50/60 rounded-3xl p-5 sm:p-6 border-3 border-yellow-300 shadow-inner flex flex-col items-center justify-between relative overflow-hidden">
-            
+        {/* 2-COLUMN BIG SHOWCASE: Hand Sign (Left) + Detailed Guides (Right) */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-stretch">
+          {/* LEFT: SIBI HAND SIGN DISPLAY (Proportional on Mobile, Large on Desktop) */}
+          <div className="lg:col-span-6 bg-gradient-to-b from-amber-50/80 via-white to-blue-50/60 rounded-2xl sm:rounded-3xl p-3.5 sm:p-6 border-2 border-yellow-300 shadow-inner flex flex-col items-center justify-between relative overflow-hidden">
             {/* Top Toolbar in Visual Card */}
-            <div className="w-full flex items-center justify-between mb-3 z-10">
-              <span className="text-xs font-black uppercase text-amber-950 bg-yellow-200/90 border border-yellow-300 px-3 py-1 rounded-full flex items-center gap-1.5 shadow-xs">
-                <Hand className="w-4 h-4 text-amber-800" />
-                Bentuk Jari Isyarat SIBI (Besar & Jelas)
+            <div className="w-full flex items-center justify-between mb-2 z-10 gap-2">
+              <span className="text-[11px] sm:text-xs font-black text-amber-950 flex items-center gap-1.5">
+                <Hand className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+                <span>Bentuk Jari SIBI</span>
               </span>
 
               {/* Zoom Buttons */}
-              <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 shadow-xs">
+              <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200">
                 <button
                   onClick={() => setZoomLevel((z) => Math.max(0.8, z - 0.2))}
                   className="p-1 text-slate-600 hover:text-blue-700 hover:bg-slate-100 rounded-lg cursor-pointer transition-all"
                   title="Perkecil"
                 >
-                  <ZoomOut className="w-4 h-4" />
+                  <ZoomOut className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </button>
-                <span className="text-[10px] font-black text-slate-700 px-1 font-mono">
+                <span className="text-[10px] font-black text-slate-700 px-1 font-mono tabular-nums">
                   {Math.round(zoomLevel * 100)}%
                 </span>
                 <button
-                  onClick={() => setZoomLevel((z) => Math.min(1.8, z + 0.2))}
+                  onClick={() => setZoomLevel((z) => Math.min(1.6, z + 0.2))}
                   className="p-1 text-slate-600 hover:text-blue-700 hover:bg-slate-100 rounded-lg cursor-pointer transition-all"
-                  title="Perbesar Lebih Lanjut"
+                  title="Perbesar"
                 >
-                  <ZoomIn className="w-4 h-4" />
+                  <ZoomIn className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </button>
               </div>
             </div>
 
-            {/* THE GIGANTIC HAND SIGN CANVAS */}
-            <div className="w-full flex-1 flex items-center justify-center py-4 min-h-[280px] sm:min-h-[340px] md:min-h-[380px] relative">
+            {/* HAND SIGN CANVAS */}
+            <div className="w-full flex-1 flex items-center justify-center py-2 sm:py-4 min-h-[195px] sm:min-h-[320px] relative">
               <div
                 style={{ transform: `scale(${zoomLevel})` }}
                 className="transition-transform duration-200 ease-out flex items-center justify-center"
               >
                 {currentCustomImage ? (
-                  <div className="relative rounded-3xl overflow-hidden border-4 border-yellow-400 shadow-2xl bg-white max-w-[340px] sm:max-w-[400px]">
+                  <div className="relative rounded-2xl sm:rounded-3xl overflow-hidden border-3 border-yellow-400 shadow-lg bg-white max-w-[240px] sm:max-w-[360px]">
                     <img
                       src={currentCustomImage}
                       alt={`Foto Isyarat Huruf ${selectedGuide.letter}`}
-                      className="w-72 h-72 sm:w-84 sm:h-84 md:w-96 md:h-96 object-cover"
+                      className="w-48 h-48 sm:w-80 sm:h-80 object-cover"
                     />
-                    <div className="absolute top-3 left-3 bg-blue-900/90 text-white px-3 py-1 rounded-full text-xs font-black shadow-md flex items-center gap-1">
-                      <Camera className="w-3.5 h-3.5 text-yellow-300" />
-                      <span>Foto Pribadi Tersimpan</span>
-                    </div>
                   </div>
                 ) : (
-                  <div className="relative p-4 rounded-3xl bg-white border-4 border-amber-300 shadow-xl flex items-center justify-center">
+                  <div className="relative p-3 sm:p-4 rounded-2xl sm:rounded-3xl bg-white border-2 sm:border-4 border-amber-300 shadow-md flex items-center justify-center">
                     <SignHandSvg
                       letter={selectedGuide.letter}
-                      className="w-64 h-64 sm:w-80 sm:h-80 md:w-96 md:h-96"
+                      className="w-44 h-44 sm:w-76 sm:h-76 md:w-84 md:h-84"
                       highlight
                       animate={isAnimated}
                     />
@@ -352,19 +369,21 @@ export const SibiDictionaryPage: React.FC<SibiDictionaryPageProps> = ({
             <div className="w-full pt-4 border-t border-amber-200/80 flex flex-wrap items-center justify-between gap-2 z-10">
               <div className="flex items-center gap-2 flex-wrap">
                 <button
-                  onClick={() => setIsLiveCaptureOpen(true)}
+                  type="button"
+                  onClick={() => handleOpenLiveCaptureForLetter(selectedGuide.letter)}
                   className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-xs cursor-pointer transition-all active:scale-95"
                 >
                   <Camera className="w-3.5 h-3.5 text-yellow-300" />
-                  <span>Foto dengan Kamera</span>
+                  <span>Foto Live Huruf {selectedGuide.letter}</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => fileInputRef.current?.click()}
                   className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-800 rounded-xl text-xs font-bold border border-slate-300 flex items-center gap-1.5 cursor-pointer shadow-xs active:scale-95"
                 >
                   <Upload className="w-3.5 h-3.5 text-slate-600" />
-                  <span>Unggah Foto</span>
+                  <span>Unggah Foto {selectedGuide.letter}</span>
                 </button>
               </div>
 
@@ -598,24 +617,35 @@ export const SibiDictionaryPage: React.FC<SibiDictionaryPageProps> = ({
                   />
                 </div>
 
-                {/* Example word & Pronounce action */}
+                {/* Example word, Quick Live Photo & Pronounce actions */}
                 <div className="w-full mt-2 pt-2 border-t border-slate-100 flex items-center justify-between gap-1">
                   <span className="text-[11px] font-bold text-slate-600 truncate">
                     {guide.example_word}
                   </span>
 
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      triggerHaptic(30);
-                      playPopSound();
-                      speakWordIndonesian(char);
-                    }}
-                    className="p-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 transition-all cursor-pointer"
-                    title={`Dengarkan huruf ${char}`}
-                  >
-                    <Volume2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => handleOpenLiveCaptureForLetter(char, e)}
+                      className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 transition-all cursor-pointer"
+                      title={`Foto / Ubah isyarat huruf ${char}`}
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        triggerHaptic(30);
+                        playPopSound();
+                        speakWordIndonesian(char);
+                      }}
+                      className="p-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 transition-all cursor-pointer"
+                      title={`Dengarkan huruf ${char}`}
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 {hasCustom && (
@@ -646,15 +676,16 @@ export const SibiDictionaryPage: React.FC<SibiDictionaryPageProps> = ({
         )}
       </div>
 
-      {/* Live Sign Capture Modal */}
+      {/* Live Sign Capture Modal (Rendered centered via Portal with exact selected letter) */}
       <LiveSignCaptureModal
+        letter={selectedLetterKey}
         isOpen={isLiveCaptureOpen}
         onClose={() => setIsLiveCaptureOpen(false)}
-        letterKey={selectedLetterKey}
-        onSaveImage={(dataUrl) => {
-          setCustomSignForLetter(selectedLetterKey, dataUrl);
-          setSaveFeedback(`Foto isyarat huruf "${selectedLetterKey}" berhasil ditangkap dari kamera!`);
-          setTimeout(() => setSaveFeedback(null), 3000);
+        onLetterChange={(nextChar) => setSelectedLetterKey(nextChar)}
+        onSaved={(savedChar) => {
+          setSelectedLetterKey(savedChar);
+          setSaveFeedback(`Foto isyarat huruf "${savedChar}" berhasil diperbarui di database!`);
+          setTimeout(() => setSaveFeedback(null), 3500);
         }}
       />
     </div>

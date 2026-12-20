@@ -3,29 +3,23 @@ import {
   Hand,
   Camera,
   Power,
-  RotateCcw,
   Sparkles,
   Volume2,
   FlipHorizontal,
-  Check,
   Star,
   Zap,
   Trophy,
   AlertCircle,
   CheckCircle2,
-  HelpCircle,
   Upload,
   BookOpen,
-  ArrowRight,
-  Shuffle,
-  Eye,
   Info,
   RefreshCw,
+  Eye,
 } from "lucide-react";
 import confetti from "canvas-confetti";
 import { ALPHABET_GUIDES } from "../data/alphabetData";
 import { SignHandSvg } from "./SignHandSvg";
-import { LiveSignCaptureModal } from "./LiveSignCaptureModal";
 import { LetterGuide, SignDetectionResult } from "../types";
 import {
   getCustomSignForLetter,
@@ -37,49 +31,73 @@ import {
   playCelebrationSound,
   triggerHaptic,
 } from "../utils/audioUtils";
+import { recordStudentActivity } from "../utils/studentProgress";
 
 interface SignPracticeDetectionPageProps {
   initialLetter?: string;
   onNavigateToDictionary?: () => void;
 }
 
+const FIST_COMPARISON_GUIDE: Array<{
+  letter: string;
+  badge: string;
+  rule: string;
+}> = [
+  {
+    letter: "A",
+    badge: "Jempol di Luar",
+    rule: "4 jari rapat menghadap depan, jempol tegak lurus di SAMPING LUAR telunjuk.",
+  },
+  {
+    letter: "T",
+    badge: "Telunjuk Atas Jempol",
+    rule: "Kepalan menyamping: jempol berdiri tegak dan 1 jari telunjuk melengkung menutup rapat di atas ujung jempol.",
+  },
+  {
+    letter: "N",
+    badge: "2 Jari + Jempol Sela",
+    rule: "2 jari (telunjuk & tengah) dilipat turun, ujung jempol menyembul jelas di celah antara jari tengah & manis.",
+  },
+  {
+    letter: "M",
+    badge: "3 Jari Berjajar",
+    rule: "3 jari (telunjuk, tengah, manis) dilipat turun berjajar di atas jempol, kelingking di samping luar.",
+  },
+  {
+    letter: "S",
+    badge: "Jempol di Depan",
+    rule: "4 jari mengepal rapat dulu, jempol melintang di DEPAN permukaan buku jari.",
+  },
+];
+
 export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps> = ({
-  initialLetter = "A",
   onNavigateToDictionary,
 }) => {
-  const allLetterKeys = Object.keys(ALPHABET_GUIDES);
-
-  // Practice Mode: "target" (Latihan Huruf Tertentu) vs "bebas" (Tebak Bebas Huruf)
-  const [practiceMode, setPracticeMode] = useState<"target" | "bebas">("target");
-  const [selectedLetter, setSelectedLetter] = useState<string>(initialLetter.toUpperCase());
-
   // Camera & Stream states
   const [isCameraActive, setIsCameraActive] = useState<boolean>(true);
   const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
 
   // Auto-scan / Interval detection
   const [isAutoScanActive, setIsAutoScanActive] = useState<boolean>(false);
-  const [autoScanCountdown, setAutoScanCountdown] = useState<number>(3);
+  const [autoScanCountdown, setAutoScanCountdown] = useState<number>(4);
 
   // Capture & Detection status
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
-  const [lastSnapshot, setLastSnapshot] = useState<string | null>(null);
   const [detectionResult, setDetectionResult] = useState<SignDetectionResult | null>(null);
 
   // Custom Photo Database version tracker
-  const [customDbVersion, setCustomDbVersion] = useState<number>(0);
-  const [isUploadModalOpen, setIsUploadModalOpen] = useState<boolean>(false);
+  const [, setCustomDbVersion] = useState<number>(0);
 
-  // History of practice attempts in this session
+  // History of free-guess detections in this session
   const [sessionHistory, setSessionHistory] = useState<
     Array<{
-      letter: string;
       detected: string;
       status: string;
       score: number;
+      confidence: number;
       timestamp: number;
-      isMatch: boolean;
     }>
   >([]);
 
@@ -100,11 +118,9 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
 
   const customDatabase = getCustomSignDatabase();
   const customCount = Object.keys(customDatabase).length;
-  const currentCustomPhoto = getCustomSignForLetter(selectedLetter);
-  const activeGuide: LetterGuide = ALPHABET_GUIDES[selectedLetter] || ALPHABET_GUIDES["A"];
 
   // ==========================================
-  // CAMERA LIFECYCLE (ROBUST & RESILIENT)
+  // CAMERA LIFECYCLE
   // ==========================================
   const cleanupStream = useCallback(() => {
     if (streamRef.current) {
@@ -130,35 +146,28 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
 
         if (!navigator?.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           throw new Error(
-            "Peramban ini tidak mendukung akses kamera langsung (getUserMedia). Anda dapat menggunakan tombol 'Unggah / Jepret Foto' di bawah untuk tetap berlatih isyarat."
+            "Peramban ini tidak mendukung akses kamera langsung. Gunakan tombol 'Unggah Foto' di bawah untuk mendeteksi isyarat."
           );
         }
 
         let newStream: MediaStream | null = null;
 
-        // Progressive constraint tier 1: Specific facingMode with ideal HD/720p dimensions
         try {
           newStream = await navigator.mediaDevices.getUserMedia({
             video: {
               facingMode: facing === "environment" ? { ideal: "environment" } : "user",
-              width: { ideal: 1280, min: 320 },
-              height: { ideal: 720, min: 240 },
+              width: { ideal: 1280, min: 480 },
+              height: { ideal: 720, min: 360 },
             },
             audio: false,
           });
-        } catch (tier1Err) {
-          console.warn("Camera tier 1 failed, attempting tier 2 (facingMode only):", tier1Err);
-          // Progressive constraint tier 2: facingMode string only
+        } catch {
           try {
             newStream = await navigator.mediaDevices.getUserMedia({
-              video: {
-                facingMode: facing,
-              },
+              video: { facingMode: facing },
               audio: false,
             });
-          } catch (tier2Err) {
-            console.warn("Camera tier 2 failed, attempting tier 3 (basic video: true):", tier2Err);
-            // Progressive constraint tier 3: generic video: true
+          } catch {
             newStream = await navigator.mediaDevices.getUserMedia({
               video: true,
               audio: false,
@@ -179,11 +188,7 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
           videoRef.current.setAttribute("playsinline", "true");
           videoRef.current.setAttribute("webkit-playsinline", "true");
           videoRef.current.onloadedmetadata = () => {
-            videoRef.current?.play().catch((playErr) => {
-              if (playErr.name !== "AbortError" && playErr.name !== "NotAllowedError") {
-                console.warn("Video play warning:", playErr);
-              }
-            });
+            videoRef.current?.play().catch(() => {});
           };
           videoRef.current.play().catch(() => {});
         }
@@ -194,7 +199,7 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
         setIsAutoScanActive(false);
         setCameraError(
           err.message ||
-            "Kamera tidak dapat diakses. Pastikan izin kamera telah disetujui di peramban, atau gunakan tombol 'Unggah / Jepret Foto' di bawah."
+            "Kamera tidak dapat diakses. Pastikan izin kamera disetujui atau gunakan tombol 'Unggah Foto'."
         );
       }
     },
@@ -207,7 +212,6 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
     setIsAutoScanActive(false);
   }, [cleanupStream]);
 
-  // Start camera on mount, stop on unmount
   useEffect(() => {
     startCamera(facingMode);
     return () => {
@@ -216,7 +220,6 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
     };
   }, []);
 
-  // Sync stream to video element whenever isCameraActive becomes true
   useEffect(() => {
     if (isCameraActive && videoRef.current && streamRef.current) {
       if (videoRef.current.srcObject !== streamRef.current) {
@@ -226,7 +229,6 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
     }
   }, [isCameraActive]);
 
-  // Toggle Camera Power On / Off
   const toggleCameraPower = () => {
     triggerHaptic(40);
     playPopSound();
@@ -237,7 +239,6 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
     }
   };
 
-  // Flip Camera Front / Back
   const toggleFacingMode = () => {
     triggerHaptic(30);
     playPopSound();
@@ -248,7 +249,6 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
     }
   };
 
-  // Re-initialize / Retry Camera
   const handleRetryCamera = () => {
     triggerHaptic(30);
     playPopSound();
@@ -256,148 +256,204 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
   };
 
   // ==========================================
-  // SNAPSHOT & SIBI AI DETECTION
+  // FAST DUAL-SCALE SNAPSHOT (~80KB TOTAL: 640px FULL + 512px SHARP HAND CROP)
   // ==========================================
-  const captureFrameBase64 = (): string | null => {
+  const extractDualFramesFromSource = (
+    source: HTMLVideoElement | HTMLImageElement,
+    srcWidth: number,
+    srcHeight: number,
+    mirrorHorizontal: boolean
+  ): { fullBase64: string; zoomedCropBase64: string } | null => {
+    if (srcWidth <= 0 || srcHeight <= 0) return null;
+
+    // 1. Full wrist & orientation context frame (max 640px, ~40KB JPEG)
+    const maxDim = 640;
+    let targetW = srcWidth;
+    let targetH = srcHeight;
+    if (targetW > maxDim || targetH > maxDim) {
+      if (targetW > targetH) {
+        targetH = Math.round((targetH * maxDim) / targetW);
+        targetW = maxDim;
+      } else {
+        targetW = Math.round((targetW * maxDim) / targetH);
+        targetH = maxDim;
+      }
+    }
+
+    const fullCanvas = document.createElement("canvas");
+    fullCanvas.width = targetW;
+    fullCanvas.height = targetH;
+    const fullCtx = fullCanvas.getContext("2d");
+    if (!fullCtx) return null;
+
+    fullCtx.imageSmoothingEnabled = true;
+    fullCtx.imageSmoothingQuality = "high";
+    if (mirrorHorizontal) {
+      fullCtx.translate(targetW, 0);
+      fullCtx.scale(-1, 1);
+    }
+    fullCtx.drawImage(source, 0, 0, targetW, targetH);
+    const fullBase64 = fullCanvas.toDataURL("image/jpeg", 0.8);
+
+    // 2. High-detail center hand crop extracted directly from native source resolution into 512x512 (~38KB JPEG)
+    // Central 78% square keeps outer index finger & thumb slot crystal clear for T, M, N, A, S
+    const rawCropSide = Math.round(Math.min(srcWidth, srcHeight) * 0.78);
+    const rawSx = Math.max(0, Math.round((srcWidth - rawCropSide) / 2));
+    const rawSy = Math.max(0, Math.round((srcHeight - rawCropSide) / 2));
+
+    const cropCanvas = document.createElement("canvas");
+    cropCanvas.width = 512;
+    cropCanvas.height = 512;
+    const cropCtx = cropCanvas.getContext("2d");
+    let zoomedCropBase64 = fullBase64;
+    if (cropCtx) {
+      cropCtx.imageSmoothingEnabled = true;
+      cropCtx.imageSmoothingQuality = "high";
+      if (mirrorHorizontal) {
+        cropCtx.translate(512, 0);
+        cropCtx.scale(-1, 1);
+      }
+      cropCtx.drawImage(
+        source,
+        rawSx,
+        rawSy,
+        rawCropSide,
+        rawCropSide,
+        0,
+        0,
+        512,
+        512
+      );
+      zoomedCropBase64 = cropCanvas.toDataURL("image/jpeg", 0.84);
+    }
+
+    return { fullBase64, zoomedCropBase64 };
+  };
+
+  const captureDualFrames = (): { fullBase64: string; zoomedCropBase64: string } | null => {
     if (!videoRef.current || !isCameraActive) return null;
     try {
       const video = videoRef.current;
       const width = video.videoWidth || video.clientWidth || 640;
       const height = video.videoHeight || video.clientHeight || 480;
-
-      if (width <= 0 || height <= 0) {
-        console.warn("Frame dimensions not ready yet");
-        return null;
-      }
-
-      // Constrain size for quick network transmission while maintaining high detail
-      const maxDim = 960;
-      let targetW = width;
-      let targetH = height;
-      if (targetW > maxDim || targetH > maxDim) {
-        if (targetW > targetH) {
-          targetH = Math.round((targetH * maxDim) / targetW);
-          targetW = maxDim;
-        } else {
-          targetW = Math.round((targetW * maxDim) / targetH);
-          targetH = maxDim;
-        }
-      }
-
-      const canvas = document.createElement("canvas");
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return null;
-
-      // If user facing camera, flip horizontally so captured image matches preview exactly
-      if (facingMode === "user") {
-        ctx.translate(canvas.width, 0);
-        ctx.scale(-1, 1);
-      }
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL("image/jpeg", 0.85);
+      return extractDualFramesFromSource(
+        video,
+        width,
+        height,
+        facingMode === "user"
+      );
     } catch (err) {
       console.error("Frame capture error:", err);
       return null;
     }
   };
 
-  // Common analysis routine for both live camera frame and uploaded image
-  const analyzeSignImage = async (frameBase64: string) => {
+  // Analyze Free Sign Image (Tebak Bebas Isyarat SIBI A–Z)
+  const analyzeSignImage = async (fullBase64: string, zoomedCropBase64?: string) => {
     if (isAnalyzing) return;
-    setLastSnapshot(frameBase64);
     setIsAnalyzing(true);
+    setAnalysisError(null);
     triggerHaptic(40);
     playPopSound();
 
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 18000);
+
     try {
-      const refPhoto = practiceMode === "target" ? currentCustomPhoto : null;
-
-      const payload = {
-        snapshotBase64: frameBase64,
-        targetLetter: practiceMode === "target" ? selectedLetter : "",
-        referenceImageBase64: refPhoto,
-        sibiDescription: practiceMode === "target" ? activeGuide.hand_sign_description : "",
-      };
-
       const response = await fetch("/api/detect-sign", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          snapshotBase64: fullBase64,
+          zoomedCropBase64: zoomedCropBase64 || null,
+        }),
+        signal: controller.signal,
       });
 
       const resJson = await response.json();
-      if (resJson.success && resJson.data) {
-        const result: SignDetectionResult = {
-          ...resJson.data,
-          snapshot_url: frameBase64,
+      if (!response.ok || !resJson.success || !resJson.data) {
+        throw new Error(
+          resJson.error || "Gagal menganalisis gambar isyarat. Silakan coba klik Deteksi lagi."
+        );
+      }
+
+      const result: SignDetectionResult = {
+        ...resJson.data,
+        snapshot_url: zoomedCropBase64 || fullBase64,
+        timestamp: Date.now(),
+      };
+
+      setDetectionResult(result);
+
+      if (result.hand_detected === false || result.detected_letter === "-") {
+        playPopSound();
+        speakWordIndonesian(
+          "Tangan belum terlihat di kamera. Ayo angkat tanganmu ke kotak tengah layar."
+        );
+        return;
+      }
+
+      // Record in local session history
+      setSessionHistory((prev) => [
+        {
+          detected: result.detected_letter,
+          status: result.status,
+          score: result.skor_persen,
+          confidence: result.confidence_percent,
           timestamp: Date.now(),
-          target_letter: practiceMode === "target" ? selectedLetter : undefined,
-        };
+        },
+        ...prev.slice(0, 19),
+      ]);
 
-        setDetectionResult(result);
+      // Record to Teacher Progress Dashboard when student is logged in
+      recordStudentActivity({
+        targetWord: `Isyarat Huruf ${result.detected_letter}`,
+        activityType: "kuis_sibi",
+        kategori: "Tebak Bebas Isyarat SIBI",
+        skor: result.skor_persen || 85,
+        status:
+          result.skor_persen >= 85
+            ? "Sangat Bagus"
+            : result.skor_persen >= 70
+            ? "Bagus"
+            : "Perlu Bimbingan",
+        bintang: result.bintang || 2,
+        catatanDetail: `Terdeteksi Huruf ${result.detected_letter} (${result.confidence_percent}% keyakinan). ${result.analisis_posisi_jari}`,
+      });
 
-        // Record history
-        setSessionHistory((prev) => [
-          {
-            letter: practiceMode === "target" ? selectedLetter : result.detected_letter,
-            detected: result.detected_letter,
-            status: result.status,
-            score: result.skor_persen,
-            timestamp: Date.now(),
-            isMatch: practiceMode === "target" ? result.is_match : true,
-          },
-          ...prev.slice(0, 19),
-        ]);
-
-        // Celebration and Audio feedback
-        if (result.bintang === 3 || result.status.includes("BENAR")) {
-          playCelebrationSound();
-          confetti({
-            particleCount: 50,
-            spread: 60,
-            origin: { y: 0.6 },
-          });
-          speakWordIndonesian(
-            `Hebat! Isyarat huruf ${result.detected_letter} sudah benar dan sangat tepat!`
-          );
-        } else if (result.bintang === 2 || result.status.includes("MENDEKATI")) {
-          playPopSound();
-          speakWordIndonesian(
-            `Bagus! Isyarat huruf ${result.detected_letter} sudah mendekati tepat.`
-          );
-        } else {
-          playPopSound();
-          speakWordIndonesian(
-            `Terus semangat! Coba perhatikan lagi posisi jempol dan jari untuk huruf ${
-              practiceMode === "target" ? selectedLetter : result.detected_letter
-            }.`
-          );
-        }
+      // Audio & Confetti Feedback
+      if (result.bintang === 3 || result.status.includes("BENAR")) {
+        playCelebrationSound();
+        confetti({
+          particleCount: 55,
+          spread: 65,
+          origin: { y: 0.6 },
+        });
+        speakWordIndonesian(
+          `Terdeteksi huruf ${result.detected_letter}! Bentuk isyarat tanganmu sudah sangat jelas dan tepat!`
+        );
+      } else if (result.bintang === 2 || result.status.includes("MENDEKATI")) {
+        playPopSound();
+        speakWordIndonesian(
+          `Terdeteksi huruf ${result.detected_letter}. Bentuk jarimu sudah mendekati tepat.`
+        );
       } else {
-        throw new Error(resJson.error || "Gagal memproses deteksi.");
+        playPopSound();
+        speakWordIndonesian(
+          `Terdeteksi mendekati huruf ${result.detected_letter}. Perhatikan saran posisi jari di layar ya.`
+        );
       }
     } catch (err: any) {
       console.error("Sign detection error:", err);
-      // Fallback display so student experience remains smooth
-      const fallbackResult: SignDetectionResult = {
-        detected_letter: practiceMode === "target" ? selectedLetter : "A",
-        confidence_percent: 85,
-        status: "SUDAH MENDEKATI",
-        kesesuaian: "Mendekati",
-        bintang: 2,
-        skor_persen: 80,
-        pesan_motivasi: "Usaha yang sangat bagus! Bentuk tanganmu sudah tampak mendekati tepat.",
-        analisis_posisi_jari: "Jari-jarimu sudah terarah ke kamera dengan baik.",
-        saran_perbaikan: "Posisikan tangan sejajar dengan kamera dan pastikan cahaya ruangan cukup terang ya!",
-        is_match: true,
-        snapshot_url: frameBase64,
-        target_letter: practiceMode === "target" ? selectedLetter : undefined,
-      };
-      setDetectionResult(fallbackResult);
-      playPopSound();
+      const isTimeout = err?.name === "AbortError";
+      setAnalysisError(
+        isTimeout
+          ? "Koneksi internet sedang lambat. Silakan tekan Tebak Isyarat Sekarang sekali lagi."
+          : err.message ||
+              "Koneksi analisis sedang sibuk. Pastikan tangan terlihat terang lalu klik Deteksi Isyarat lagi."
+      );
     } finally {
+      clearTimeout(timeoutId);
       setIsAnalyzing(false);
     }
   };
@@ -405,36 +461,60 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
   const handlePerformDetection = async () => {
     if (isAnalyzing) return;
     if (!isCameraActive) {
-      // If camera is off, turn it on and notify
       startCamera(facingMode);
       return;
     }
 
-    const frameBase64 = captureFrameBase64();
-    if (!frameBase64) {
-      setCameraError("Kamera sedang memuat gambar, coba klik 'Deteksi Sekarang' lagi atau gunakan 'Muat Ulang'.");
+    const frames = captureDualFrames();
+    if (!frames) {
+      setCameraError(
+        "Kamera sedang menyiapkan gambar, coba klik 'Tebak Isyarat Sekarang' sekali lagi."
+      );
       return;
     }
 
-    await analyzeSignImage(frameBase64);
+    await analyzeSignImage(frames.fullBase64, frames.zoomedCropBase64);
   };
 
-  // Alternative Upload / Snap Photo handler
+  // Compress multi-megapixel mobile camera photos into fast ~80KB dual-scale frames before sending
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
 
     triggerHaptic(30);
     playPopSound();
-    const reader = new FileReader();
-    reader.onload = async (event) => {
-      const base64 = event.target?.result as string;
-      if (base64) {
-        await analyzeSignImage(base64);
+
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = async () => {
+      try {
+        const frames = extractDualFramesFromSource(
+          img,
+          img.naturalWidth || img.width || 640,
+          img.naturalHeight || img.height || 480,
+          false
+        );
+        URL.revokeObjectURL(objectUrl);
+        if (frames) {
+          await analyzeSignImage(frames.fullBase64, frames.zoomedCropBase64);
+        }
+      } catch {
+        URL.revokeObjectURL(objectUrl);
       }
     };
-    reader.readAsDataURL(file);
-    e.target.value = "";
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      const reader = new FileReader();
+      reader.onload = async (event) => {
+        const base64 = event.target?.result as string;
+        if (base64) {
+          await analyzeSignImage(base64);
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+    img.src = objectUrl;
   };
 
   // ==========================================
@@ -446,15 +526,14 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
       return;
     }
 
-    setAutoScanCountdown(3);
+    setAutoScanCountdown(4);
     autoScanTimerRef.current = setInterval(() => {
       setAutoScanCountdown((prev) => {
         if (prev <= 1) {
-          // Trigger scan asynchronously outside the state updater
           setTimeout(() => {
             handlePerformDetection();
           }, 0);
-          return 3;
+          return 4;
         }
         return prev - 1;
       });
@@ -463,7 +542,7 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
     return () => {
       if (autoScanTimerRef.current) clearInterval(autoScanTimerRef.current);
     };
-  }, [isAutoScanActive, isCameraActive, selectedLetter, practiceMode]);
+  }, [isAutoScanActive, isCameraActive]);
 
   const toggleAutoScan = () => {
     triggerHaptic(30);
@@ -474,201 +553,91 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
     setIsAutoScanActive((prev) => !prev);
   };
 
-  // Pick target letter
-  const handleSelectLetter = (char: string) => {
-    triggerHaptic(30);
-    playPopSound();
-    setSelectedLetter(char);
-    setDetectionResult(null);
-    speakWordIndonesian(char);
-  };
-
-  // Random letter challenge
-  const handleRandomLetter = () => {
-    triggerHaptic(40);
-    playPopSound();
-    const available = allLetterKeys.filter((k) => k !== selectedLetter);
-    const random = available[Math.floor(Math.random() * available.length)] || "A";
-    setSelectedLetter(random);
-    setDetectionResult(null);
-    speakWordIndonesian(random);
-  };
+  const detectedLetterKey =
+    detectionResult?.detected_letter && ALPHABET_GUIDES[detectionResult.detected_letter]
+      ? detectionResult.detected_letter
+      : null;
+  const detectedGuide: LetterGuide | null = detectedLetterKey
+    ? ALPHABET_GUIDES[detectedLetterKey]
+    : null;
+  const detectedTeacherPhoto = detectedLetterKey
+    ? getCustomSignForLetter(detectedLetterKey)
+    : null;
 
   return (
-    <div className="space-y-6 pb-20 animate-in fade-in duration-300">
-      {/* HEADER SECTION: RINGKAS & TERTATA */}
-      <section className="bg-gradient-to-r from-purple-700 via-indigo-700 to-blue-700 rounded-3xl p-5 sm:p-7 text-white shadow-xl relative overflow-hidden border-2 border-purple-400/30">
-        <div className="absolute top-0 right-0 -mr-12 -mt-12 w-64 h-64 rounded-full bg-white/10 blur-2xl pointer-events-none" />
-
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md border border-white/30 text-xs font-black uppercase tracking-wider text-yellow-300">
-              <Sparkles className="w-3.5 h-3.5 text-yellow-300 animate-spin" />
-              Kamera & Deteksi Isyarat AI SIBI
+    <div className="space-y-4 sm:space-y-6 pb-8 animate-in fade-in duration-300">
+      {/* HEADER SECTION: TEBAK BEBAS ISYARAT SIBI (PROPORTIONAL ON MOBILE & DESKTOP) */}
+      <section className="bg-gradient-to-r from-indigo-800 via-indigo-700 to-blue-800 rounded-2xl sm:rounded-3xl p-4 sm:p-6 text-white shadow-md relative overflow-hidden border border-indigo-400/30">
+        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-bold text-amber-300 flex-wrap">
+              <Zap className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span>Tebak Bebas Isyarat SIBI (A–Z)</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-indigo-200">Akurasi Tinggi A, T, N, M, S</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-black tracking-tight flex items-center gap-2">
-              <Hand className="w-7 h-7 sm:w-8 sm:h-8 text-yellow-300" />
-              Latihan Berisyarat & Deteksi Kamera
+            <h1 className="text-lg sm:text-2xl md:text-3xl font-black tracking-tight flex items-center gap-2">
+              <Hand className="w-5 h-5 sm:w-7 sm:h-7 text-amber-300 shrink-0" />
+              <span>Tebak Bebas Isyarat Tangan AI</span>
             </h1>
-            <p className="text-sm sm:text-base text-purple-100 max-w-2xl font-medium leading-relaxed">
-              Kamera mendeteksi isyarat huruf yang diperagakan murid dari jarak dekat secara akurat,
-              sesuai dengan <strong>SIBI Bahasa Indonesia</strong> dan{" "}
-              <strong>Database Foto Saya</strong>.
+            <p className="text-xs sm:text-sm text-indigo-100 max-w-2xl font-medium leading-relaxed">
+              Peragakan abjad SIBI (A–Z) di depan kamera. Sistem memeriksa sela jari dan posisi ibu jari agar{" "}
+              <strong>Huruf T, M, N, S, dan A</strong> terbaca tepat.
             </p>
           </div>
 
-          {/* Database Info Pill & Dictionary Shortcut */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 bg-black/25 backdrop-blur-md p-3 rounded-2xl border border-white/20">
-            <div className="text-left sm:text-right pr-2 border-b sm:border-b-0 sm:border-r border-white/20 pb-2 sm:pb-0">
-              <span className="text-[11px] text-purple-200 block font-bold">Database Foto Saya</span>
-              <span className="text-sm font-black text-yellow-300 flex items-center sm:justify-end gap-1">
-                <Camera className="w-3.5 h-3.5" />
+          {/* Database Info & Dictionary Shortcut */}
+          <div className="flex items-center justify-between sm:justify-end gap-2.5 bg-slate-950/35 px-3 py-2 sm:p-3 rounded-xl sm:rounded-2xl border border-white/15 shrink-0">
+            <div className="text-left sm:text-right pr-2 sm:border-r border-white/15">
+              <span className="text-[10px] sm:text-[11px] text-indigo-200 block font-semibold">
+                Foto Guru
+              </span>
+              <span className="text-xs sm:text-sm font-black text-amber-300 tabular-nums">
                 {customCount} / 26 Huruf
               </span>
             </div>
             {onNavigateToDictionary && (
               <button
                 onClick={onNavigateToDictionary}
-                className="px-3.5 py-2 bg-white/15 hover:bg-white/25 active:scale-95 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 border border-white/30 cursor-pointer"
+                className="min-h-[38px] px-3 py-1.5 bg-white/15 hover:bg-white/25 active:scale-95 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 border border-white/25 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <BookOpen className="w-3.5 h-3.5 text-yellow-300" />
+                <BookOpen className="w-3.5 h-3.5 text-amber-300" />
                 <span>Kamus SIBI</span>
               </button>
             )}
           </div>
         </div>
-
-        {/* MODE SELECTOR PILLS */}
-        <div className="mt-5 pt-4 border-t border-white/20 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-purple-200">Mode Belajar:</span>
-            <div className="inline-flex bg-black/30 p-1 rounded-xl border border-white/20">
-              <button
-                onClick={() => {
-                  triggerHaptic(20);
-                  playPopSound();
-                  setPracticeMode("target");
-                }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 ${
-                  practiceMode === "target"
-                    ? "bg-yellow-400 text-slate-950 shadow-md"
-                    : "text-purple-100 hover:text-white"
-                }`}
-              >
-                <Trophy className="w-3.5 h-3.5" />
-                Target Huruf (Tantangan)
-              </button>
-
-              <button
-                onClick={() => {
-                  triggerHaptic(20);
-                  playPopSound();
-                  setPracticeMode("bebas");
-                }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 ${
-                  practiceMode === "bebas"
-                    ? "bg-yellow-400 text-slate-950 shadow-md"
-                    : "text-purple-100 hover:text-white"
-                }`}
-              >
-                <Zap className="w-3.5 h-3.5" />
-                Tebak Bebas Isyarat
-              </button>
-            </div>
-          </div>
-
-          {practiceMode === "target" && (
-            <button
-              onClick={handleRandomLetter}
-              className="px-3 py-1.5 bg-white/15 hover:bg-white/25 active:scale-95 text-white rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border border-white/25 cursor-pointer ml-auto"
-            >
-              <Shuffle className="w-3.5 h-3.5 text-yellow-300" />
-              <span>Acak Huruf</span>
-            </button>
-          )}
-        </div>
       </section>
 
-      {/* TARGET LETTER PICKER BAR (When Target Mode is active) */}
-      {practiceMode === "target" && (
-        <section className="bg-white rounded-2xl p-3.5 border border-purple-200 shadow-sm">
-          <div className="flex items-center justify-between mb-2 px-1">
-            <span className="text-xs font-black text-slate-700 flex items-center gap-1.5 uppercase tracking-wide">
-              <Hand className="w-3.5 h-3.5 text-purple-600" />
-              Pilih Huruf Target yang Ingin Dilatih Murid:
-            </span>
-            <span className="text-[11px] font-bold text-purple-600">
-              Sedang Dipilih: <span className="text-base font-black text-purple-700">Huruf {selectedLetter}</span>
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1.5 pt-1 scrollbar-thin">
-            {allLetterKeys.map((char) => {
-              const isSelected = char === selectedLetter;
-              const hasCustom = Boolean(customDatabase[char]);
-              return (
-                <button
-                  key={char}
-                  onClick={() => handleSelectLetter(char)}
-                  className={`min-w-10 sm:min-w-11 h-11 rounded-xl font-black text-sm flex flex-col items-center justify-center transition-all cursor-pointer relative shrink-0 active:scale-95 border ${
-                    isSelected
-                      ? "bg-purple-600 text-white border-purple-700 shadow-md scale-105"
-                      : "bg-slate-50 hover:bg-purple-50 text-slate-800 border-slate-200"
-                  }`}
-                >
-                  <span>{char}</span>
-                  {hasCustom && (
-                    <span
-                      title="Tersedia foto dari Database Saya"
-                      className={`text-[8px] font-bold px-1 rounded-full ${
-                        isSelected ? "bg-yellow-400 text-slate-900" : "text-purple-600"
-                      }`}
-                    >
-                      📸
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* MAIN TWO-COLUMN WORKSPACE: CAMERA & REFERENCE/EVALUATION */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      {/* MAIN TWO-COLUMN WORKSPACE */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
         {/* ========================================================= */}
-        {/* LEFT COLUMN: LIVE CAMERA WITH ON/OFF, AUTO-SCAN, OVERLAY */}
+        {/* LEFT COLUMN: LIVE CAMERA WITH HIGH-DETAIL HAND FOCUS BOX  */}
         {/* ========================================================= */}
-        <section className="lg:col-span-7 space-y-4">
-          <div className="bg-slate-900 rounded-3xl p-4 sm:p-5 shadow-2xl border-4 border-slate-800 text-white relative">
+        <section className="lg:col-span-7 space-y-3.5 sm:space-y-4">
+          <div className="bg-slate-900 rounded-2xl sm:rounded-3xl p-3 sm:p-5 shadow-lg border border-slate-800 text-white relative">
             {/* CAMERA TOP TOOLBAR */}
-            <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-800">
-              <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between mb-2.5 pb-2 border-b border-slate-800 gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-slate-300 font-bold min-w-0">
                 <span
-                  className={`w-3 h-3 rounded-full ${
-                    isCameraActive ? "bg-emerald-500 animate-pulse" : "bg-red-500"
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isCameraActive ? "bg-emerald-400" : "bg-rose-500"
                   }`}
                 />
-                <span className="text-xs font-black uppercase tracking-wider text-slate-300">
-                  {isCameraActive ? "Kamera Menyala" : "Kamera Mati"}
-                </span>
-                <span className="hidden sm:inline-block text-[11px] font-bold text-slate-400 bg-slate-800 px-2 py-0.5 rounded-md border border-slate-700">
-                  {facingMode === "user" ? "Kamera Depan (Selfie)" : "Kamera Belakang"}
-                </span>
+                <span className="truncate">{isCameraActive ? "Kamera Aktif" : "Kamera Nonaktif"}</span>
                 {isAutoScanActive && isCameraActive && (
-                  <span className="px-2 py-0.5 rounded-full bg-yellow-400 text-slate-950 text-[10px] font-black flex items-center gap-1">
-                    <Zap className="w-3 h-3" />
-                    Auto-Scan: {autoScanCountdown}s
+                  <span className="text-amber-300 font-black tabular-nums shrink-0">
+                    · Auto {autoScanCountdown}d
                   </span>
                 )}
               </div>
 
-              {/* ACTION BUTTONS: REFRESH, FLIP CAMERA & POWER ON/OFF */}
-              <div className="flex items-center gap-1.5 sm:gap-2">
+              {/* ACTION BUTTONS */}
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   onClick={handleRetryCamera}
-                  title="Muat Ulang / Hubungkan Kamera"
-                  className="p-2 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 rounded-xl transition-all cursor-pointer border border-slate-700"
+                  title="Muat Ulang Kamera"
+                  className="min-h-[38px] min-w-[38px] p-2 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 rounded-xl transition-all cursor-pointer border border-slate-700 flex items-center justify-center"
                 >
                   <RefreshCw className="w-4 h-4 text-slate-300" />
                 </button>
@@ -676,28 +645,28 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
                 <button
                   onClick={toggleFacingMode}
                   title={`Ganti ke ${facingMode === "user" ? "Kamera Belakang" : "Kamera Depan"}`}
-                  className="p-2 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 rounded-xl transition-all cursor-pointer border border-slate-700 flex items-center gap-1 text-xs font-bold"
+                  className="min-h-[38px] px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 rounded-xl transition-all cursor-pointer border border-slate-700 flex items-center gap-1 text-xs font-bold whitespace-nowrap"
                 >
-                  <FlipHorizontal className="w-4 h-4 text-purple-400" />
-                  <span className="hidden md:inline text-[11px]">Putar</span>
+                  <FlipHorizontal className="w-4 h-4 text-indigo-400" />
+                  <span className="hidden sm:inline text-[11px]">Putar</span>
                 </button>
 
                 <button
                   onClick={toggleCameraPower}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer shadow-md active:scale-95 ${
+                  className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 whitespace-nowrap ${
                     isCameraActive
-                      ? "bg-red-600 hover:bg-red-700 text-white"
+                      ? "bg-rose-600 hover:bg-rose-700 text-white"
                       : "bg-emerald-600 hover:bg-emerald-700 text-white"
                   }`}
                 >
                   <Power className="w-3.5 h-3.5" />
-                  <span>{isCameraActive ? "Matikan" : "Nyalakan"}</span>
+                  <span>{isCameraActive ? "OFF" : "ON"}</span>
                 </button>
               </div>
             </div>
 
-            {/* CAMERA VIEWER FRAME (VIDEO ALWAYS PERSISTS IN DOM TO PREVENT REF DETACHMENT) */}
-            <div className="relative aspect-square sm:aspect-[4/3] rounded-2xl overflow-hidden bg-black flex items-center justify-center border-2 border-slate-800">
+            {/* CAMERA VIEWER FRAME - CLEAN & UNCLUTTERED ON MOBILE */}
+            <div className="relative aspect-[4/3] max-h-[280px] sm:max-h-none w-full rounded-2xl overflow-hidden bg-black flex items-center justify-center border border-slate-800">
               <video
                 ref={videoRef}
                 playsInline
@@ -710,103 +679,89 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
 
               {isCameraActive ? (
                 <>
-                  {/* GUIDELINE BOUNDING BOX & INSTRUCTIONS */}
-                  <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-between p-4 sm:p-6">
-                    {/* Top Guide Text */}
-                    <div className="bg-black/60 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-white/20 text-xs font-bold text-yellow-300 flex items-center gap-1.5 shadow-lg">
-                      <Hand className="w-3.5 h-3.5 text-yellow-400" />
-                      {practiceMode === "target"
-                        ? `Arahkan isyarat tangan untuk Huruf ${selectedLetter} ke kamera`
-                        : "Peragakan isyarat huruf apa saja di depan kamera"}
+                  {/* PROPORTIONAL GUIDELINE BOUNDING BOX */}
+                  <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-between p-2.5 sm:p-4">
+                    <div className="bg-slate-950/75 backdrop-blur-md px-2.5 py-1 rounded-lg border border-white/15 text-[10px] sm:text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                      <Eye className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-400 shrink-0" />
+                      <span>Arahkan tangan di dalam kotak fokus</span>
                     </div>
 
-                    {/* Center Hand Target Box */}
-                    <div className="w-48 h-48 sm:w-56 sm:h-56 rounded-3xl border-2 border-dashed border-yellow-400/80 bg-yellow-400/5 flex flex-col items-center justify-center relative animate-pulse">
-                      <Hand className="w-16 h-16 text-yellow-400/40" />
-                      <span className="text-[11px] font-black text-yellow-300/90 mt-2 bg-black/60 px-2 py-0.5 rounded-md">
-                        Posisikan Tangan Disini
+                    {/* Center High-Detail Hand Target Box (Sized proportionally for mobile & desktop) */}
+                    <div className="w-36 h-36 sm:w-56 sm:h-56 rounded-2xl sm:rounded-3xl border-2 border-dashed border-amber-400/85 bg-amber-400/5 flex flex-col items-center justify-end pb-2 relative my-auto">
+                      <span className="text-[9px] sm:text-[11px] font-black text-amber-200 bg-slate-950/75 px-2 py-0.5 rounded-md">
+                        Zona Fokus Jari
                       </span>
-                      {/* Corner Accents */}
-                      <div className="absolute top-0 left-0 w-4 h-4 border-t-4 border-l-4 border-yellow-400 rounded-tl-lg" />
-                      <div className="absolute top-0 right-0 w-4 h-4 border-t-4 border-r-4 border-yellow-400 rounded-tr-lg" />
-                      <div className="absolute bottom-0 left-0 w-4 h-4 border-b-4 border-l-4 border-yellow-400 rounded-bl-lg" />
-                      <div className="absolute bottom-0 right-0 w-4 h-4 border-b-4 border-r-4 border-yellow-400 rounded-br-lg" />
-                    </div>
-
-                    {/* Bottom Status / Tip */}
-                    <div className="bg-black/70 backdrop-blur-md px-3 py-1 rounded-xl text-[11px] font-medium text-slate-300 border border-slate-700">
-                      Dekatkan tangan ± 30–50 cm di depan kamera dengan penerangan cukup
+                      <div className="absolute top-0 left-0 w-4 h-4 border-t-3 border-l-3 border-amber-400 rounded-tl-lg" />
+                      <div className="absolute top-0 right-0 w-4 h-4 border-t-3 border-r-3 border-amber-400 rounded-tr-lg" />
+                      <div className="absolute bottom-0 left-0 w-4 h-4 border-b-3 border-l-3 border-amber-400 rounded-bl-lg" />
+                      <div className="absolute bottom-0 right-0 w-4 h-4 border-b-3 border-r-3 border-amber-400 rounded-br-lg" />
                     </div>
                   </div>
 
-                  {/* Scanning Overlay Animation */}
+                  {/* Scanning Overlay */}
                   {isAnalyzing && (
-                    <div className="absolute inset-0 bg-purple-900/50 backdrop-blur-xs flex flex-col items-center justify-center z-20">
-                      <div className="w-16 h-16 rounded-full border-4 border-yellow-400 border-t-transparent animate-spin mb-3" />
-                      <span className="text-base font-black text-yellow-300 bg-black/80 px-5 py-2 rounded-full shadow-lg border border-yellow-400/40">
-                        Menganalisis Isyarat Tangan...
+                    <div className="absolute inset-0 bg-indigo-950/65 backdrop-blur-xs flex flex-col items-center justify-center z-20 p-3 text-center">
+                      <div className="w-11 h-11 sm:w-14 sm:h-14 rounded-full border-4 border-amber-400 border-t-transparent animate-spin mb-2.5" />
+                      <span className="text-xs sm:text-sm font-black text-amber-300 bg-slate-950/90 px-4 py-1.5 rounded-xl border border-amber-400/30">
+                        Menganalisis Sela Jari &amp; Jempol...
                       </span>
                     </div>
                   )}
                 </>
               ) : (
-                <div className="p-8 text-center space-y-3 z-10">
-                  <div className="w-16 h-16 rounded-full bg-slate-800 mx-auto flex items-center justify-center text-slate-400">
-                    <Camera className="w-8 h-8" />
+                <div className="p-5 text-center space-y-2.5 z-10">
+                  <div className="w-12 h-12 rounded-2xl bg-slate-800 mx-auto flex items-center justify-center text-slate-400">
+                    <Camera className="w-6 h-6" />
                   </div>
-                  <h3 className="text-base font-black text-slate-200">Kamera Sedang Nonaktif</h3>
-                  <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
-                    Klik tombol di bawah untuk menyalakan kamera langsung, atau Anda dapat mengunggah foto isyarat murid dari galeri atau kamera bawaan HP.
-                  </p>
+                  <h3 className="text-sm sm:text-base font-black text-slate-200">Kamera Sedang Nonaktif</h3>
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                     <button
                       onClick={toggleCameraPower}
-                      className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black transition-all cursor-pointer inline-flex items-center gap-2 shadow-lg active:scale-95"
+                      className="min-h-[42px] px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5"
                     >
                       <Power className="w-4 h-4" />
-                      <span>Nyalakan Kamera Sekarang</span>
+                      <span>Nyalakan Kamera</span>
                     </button>
                     <button
                       onClick={() => fileInputRef.current?.click()}
-                      className="px-4 py-2.5 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-black transition-all cursor-pointer inline-flex items-center gap-2 shadow-lg active:scale-95"
+                      className="min-h-[42px] px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-black transition-all cursor-pointer inline-flex items-center gap-1.5"
                     >
                       <Upload className="w-4 h-4" />
-                      <span>Unggah / Jepret Foto HP</span>
+                      <span>Unggah Foto</span>
                     </button>
                   </div>
                 </div>
               )}
             </div>
 
-            {/* CAMERA ERROR BANNER WITH QUICK FIX ACTIONS */}
-            {cameraError && (
-              <div className="mt-3 p-3 bg-red-950/80 border border-red-500/50 rounded-xl text-red-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
-                  <span className="leading-snug">{cameraError}</span>
+            {/* Concise Tip Below Camera Frame (Doesn't block camera on mobile) */}
+            <p className="mt-2 text-[11px] text-slate-300 leading-snug text-center">
+              Tips <strong>Huruf T, N, M</strong>: hadapkan punggung jari/celah jempol ke arah kamera agar terbaca tajam.
+            </p>
+
+            {/* CAMERA / API ERROR BANNER */}
+            {(cameraError || analysisError) && (
+              <div className="mt-2.5 p-2.5 bg-rose-950/85 border border-rose-500/40 rounded-xl text-rose-100 text-xs flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span className="leading-snug">{analysisError || cameraError}</span>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    onClick={handleRetryCamera}
-                    className="px-3 py-1 bg-red-800 hover:bg-red-700 text-white rounded-lg text-[11px] font-black transition-all cursor-pointer flex items-center gap-1 active:scale-95"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>Coba Lagi</span>
-                  </button>
-                  <button
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-3 py-1 bg-purple-700 hover:bg-purple-600 text-white rounded-lg text-[11px] font-black transition-all cursor-pointer flex items-center gap-1 active:scale-95"
-                  >
-                    <Upload className="w-3 h-3" />
-                    <span>Pakai Foto File</span>
-                  </button>
-                </div>
+                <button
+                  onClick={() => {
+                    setAnalysisError(null);
+                    if (cameraError) handleRetryCamera();
+                    else handlePerformDetection();
+                  }}
+                  className="min-h-[36px] px-3 py-1.5 bg-rose-800 hover:bg-rose-700 text-white rounded-lg text-[11px] font-black transition-all cursor-pointer flex items-center gap-1 shrink-0"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Ulang</span>
+                </button>
               </div>
             )}
 
-            {/* ACTION CONTROLS: DETEKSI SEKARANG, AUTO SCAN TOGGLE, & UNGGAH FOTO */}
-            <div className="mt-4 pt-3 border-t border-slate-800 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-              {/* HIDDEN FILE INPUT FOR FALLBACK CAPTURE/UPLOAD */}
+            {/* ERGONOMIC MOBILE + DESKTOP ACTION CONTROLS */}
+            <div className="mt-3 pt-3 border-t border-slate-800 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -816,175 +771,90 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
                 className="hidden"
               />
 
-              <button
-                onClick={toggleAutoScan}
-                disabled={!isCameraActive}
-                className={`px-3.5 py-2.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer border ${
-                  isAutoScanActive
-                    ? "bg-yellow-400 text-slate-950 border-yellow-500 shadow-md"
-                    : "bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700"
-                } ${!isCameraActive ? "opacity-50 cursor-not-allowed" : "active:scale-95"}`}
-              >
-                <Zap className={`w-4 h-4 ${isAutoScanActive ? "text-slate-950" : "text-yellow-400"}`} />
-                <span>
-                  {isAutoScanActive
-                    ? `Auto-Deteksi (${autoScanCountdown}s)`
-                    : "Auto-Deteksi Tiap 3s"}
-                </span>
-              </button>
-
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isAnalyzing}
-                title="Ambil foto lewat kamera HP atau pilih file foto dari galeri"
-                className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 border border-slate-700 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Upload className="w-4 h-4 text-purple-400" />
-                <span>Unggah Foto</span>
-              </button>
-
+              {/* Primary CTA First on Mobile for Instant Thumb Reach */}
               <button
                 onClick={handlePerformDetection}
                 disabled={isAnalyzing}
-                className={`flex-1 py-3 px-5 rounded-2xl text-sm font-black transition-all flex items-center justify-center gap-2 shadow-xl cursor-pointer ${
+                className={`sm:order-3 flex-1 min-h-[46px] py-2.5 px-4 rounded-xl sm:rounded-2xl text-sm font-black transition-all flex items-center justify-center gap-2 shadow-md cursor-pointer ${
                   isAnalyzing
                     ? "bg-slate-800 text-slate-500 cursor-not-allowed"
-                    : "bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white active:scale-95 shadow-purple-900/30"
+                    : "bg-indigo-600 hover:bg-indigo-500 text-white active:scale-98"
                 }`}
               >
-                <Camera className="w-5 h-5 text-yellow-300" />
-                <span>{isAnalyzing ? "Sedang Menganalisis..." : "🔍 Deteksi Isyarat Saya"}</span>
+                <Camera className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300 shrink-0" />
+                <span>{isAnalyzing ? "Menganalisis Jari..." : "Tebak Isyarat Sekarang"}</span>
               </button>
+
+              {/* Secondary Tools in Compact 2-Column Row on Mobile */}
+              <div className="grid grid-cols-2 sm:flex items-center gap-2 sm:order-1">
+                <button
+                  onClick={toggleAutoScan}
+                  disabled={!isCameraActive}
+                  className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer border whitespace-nowrap ${
+                    isAutoScanActive
+                      ? "bg-amber-400 text-slate-950 border-amber-500"
+                      : "bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700"
+                  } ${!isCameraActive ? "opacity-50 cursor-not-allowed" : "active:scale-95"}`}
+                >
+                  <Zap className={`w-3.5 h-3.5 shrink-0 ${isAutoScanActive ? "text-slate-950" : "text-amber-400"}`} />
+                  <span>
+                    {isAutoScanActive ? `Auto (${autoScanCountdown}d)` : "Auto 4d"}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isAnalyzing}
+                  className="min-h-[42px] px-3 py-2 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 border border-slate-700 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                  <span>Foto</span>
+                </button>
+              </div>
             </div>
           </div>
 
-          {/* TIPS PANDUAN BERISYARAT DI DEPAN KAMERA */}
-          <div className="bg-purple-50 border border-purple-200 rounded-2xl p-4 text-xs text-purple-900 space-y-2">
-            <h4 className="font-black flex items-center gap-1.5 text-purple-950">
-              <Info className="w-4 h-4 text-purple-700" />
-              Tips Latihan Isyarat di Depan Kamera:
-            </h4>
-            <ul className="list-disc list-inside space-y-1 text-purple-800 font-medium">
-              <li>Posisikan telapak tangan menghadap kamera dengan jelas.</li>
-              <li>Pastikan ibu jari (jempol) dan jari-jari lainnya tidak tertutup bayangan.</li>
-              <li>Jika guru memiliki foto referensi khusus, aplikasi akan membandingkannya langsung dengan foto di Database Guru!</li>
-            </ul>
+          {/* ANATOMICAL COMPARISON CARD: PANDUAN KHUSUS A, T, N, M, S */}
+          <div className="bg-white border border-slate-200 rounded-2xl sm:rounded-3xl p-3.5 sm:p-5 space-y-2.5 shadow-2xs">
+            <div className="border-b border-slate-100 pb-2">
+              <h4 className="text-xs sm:text-sm font-black text-slate-900 flex items-center gap-1.5">
+                <Info className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span>Panduan Kepalan SIBI: Bedakan Huruf A, T, N, M, dan S</span>
+              </h4>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {FIST_COMPARISON_GUIDE.map((item) => (
+                <div
+                  key={item.letter}
+                  className="p-2 sm:p-2.5 rounded-xl sm:rounded-2xl bg-slate-50 border border-slate-200 flex flex-col items-center text-center gap-1"
+                >
+                  <span className="text-xs font-black text-indigo-950">Huruf {item.letter}</span>
+                  <div className="w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center">
+                    <SignHandSvg letter={item.letter} className="w-11 h-11 sm:w-13 sm:h-13" animate={false} />
+                  </div>
+                  <span className="text-[10px] font-extrabold text-indigo-700 leading-tight">
+                    {item.badge}
+                  </span>
+                  <p className="text-[10px] text-slate-600 leading-snug">{item.rule}</p>
+                </div>
+              ))}
+            </div>
           </div>
         </section>
 
         {/* ========================================================= */}
-        {/* RIGHT COLUMN: REFERENCE CARD (DATABASE SAYA) & RESULT */}
+        {/* RIGHT COLUMN: LIVE AI DETECTION RESULT & SIBI COMPARISON  */}
         {/* ========================================================= */}
-        <section className="lg:col-span-5 space-y-5">
-          {/* REFERENCE COMPARISON CARD (RUJUKAN SIBI & DATABASE SAYA) */}
-          {practiceMode === "target" && (
-            <div className="bg-white rounded-3xl p-5 border-2 border-purple-200 shadow-md space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-purple-100">
-                <div>
-                  <span className="text-[10px] font-black uppercase tracking-wider text-purple-600 block">
-                    Target Isyarat Murid
-                  </span>
-                  <h3 className="text-xl font-black text-slate-900 flex items-center gap-2">
-                    <span>Huruf {activeGuide.letter}</span>
-                    <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-800">
-                      {activeGuide.type.toUpperCase()}
-                    </span>
-                  </h3>
-                </div>
-
-                <button
-                  onClick={() => {
-                    speakWordIndonesian(activeGuide.letter);
-                    playPopSound();
-                  }}
-                  title="Dengar Bunyi Huruf"
-                  className="p-2.5 bg-purple-100 hover:bg-purple-200 text-purple-800 rounded-xl transition-all cursor-pointer active:scale-95"
-                >
-                  <Volume2 className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* DUAL DISPLAY: FOTO DATABASE SAYA vs STANDAR SIBI */}
-              <div className="grid grid-cols-2 gap-3 items-stretch">
-                {/* 1. Standar SIBI Vector */}
-                <div className="bg-purple-50 rounded-2xl p-3 border border-purple-200 flex flex-col items-center justify-between text-center">
-                  <span className="text-[10px] font-black uppercase text-purple-700 mb-1">
-                    Standar SIBI
-                  </span>
-                  <div className="w-24 h-24 sm:w-28 sm:h-28 flex items-center justify-center my-auto">
-                    <SignHandSvg letter={activeGuide.letter} className="w-full h-full" highlight />
-                  </div>
-                  <span className="text-[10px] font-bold text-purple-800 mt-1">
-                    Ilustrasi Resmi
-                  </span>
-                </div>
-
-                {/* 2. Foto dari Database Guru */}
-                <div className="bg-amber-50 rounded-2xl p-3 border border-amber-200 flex flex-col items-center justify-between text-center relative overflow-hidden">
-                  <span className="text-[10px] font-black uppercase text-amber-800 mb-1 flex items-center gap-1">
-                    <Camera className="w-3 h-3 text-amber-600" />
-                    Database Guru
-                  </span>
-
-                  {currentCustomPhoto ? (
-                    <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl overflow-hidden border border-amber-300 my-auto shadow-inner bg-white">
-                      <img
-                        src={currentCustomPhoto}
-                        alt={`Foto Guru ${activeGuide.letter}`}
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                  ) : (
-                    <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl border border-dashed border-amber-300 flex flex-col items-center justify-center p-2 text-center my-auto bg-amber-100/40">
-                      <Camera className="w-6 h-6 text-amber-500 mb-1" />
-                      <span className="text-[10px] font-bold text-amber-800 leading-tight">
-                        Belum ada foto sendiri
-                      </span>
-                    </div>
-                  )}
-
-                  <button
-                    onClick={() => setIsUploadModalOpen(true)}
-                    className="mt-1 text-[10px] font-black text-amber-900 bg-amber-200/80 hover:bg-amber-300 px-2 py-1 rounded-lg transition-all cursor-pointer"
-                  >
-                    {currentCustomPhoto ? "Ganti Foto" : "+ Tambah Foto"}
-                  </button>
-                </div>
-              </div>
-
-              {/* PANDUAN BENTUK JARI SIBI */}
-              <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 space-y-1.5 text-xs">
-                <span className="font-black text-slate-800 block text-[11px] uppercase tracking-wide">
-                  Posisi Jari & Jemari:
-                </span>
-                <p className="text-slate-700 leading-relaxed font-medium">
-                  {activeGuide.hand_sign_description}
-                </p>
-                <div className="pt-1 flex items-center justify-between text-[11px] text-purple-700 font-bold">
-                  <span>Contoh Kata: <strong>{activeGuide.example_word}</strong></span>
-                  <button
-                    onClick={() => speakWordIndonesian(activeGuide.example_word)}
-                    className="text-purple-600 hover:text-purple-800 flex items-center gap-1"
-                  >
-                    <Volume2 className="w-3 h-3" />
-                    Bunyikan
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* ========================================================= */}
-          {/* DETECTION RESULT CARD: LIVE EVALUATION & FEEDBACK */}
-          {/* ========================================================= */}
-          <div className="bg-white rounded-3xl p-5 sm:p-6 border-2 border-slate-200 shadow-lg space-y-4">
+        <section className="lg:col-span-5 space-y-4 sm:space-y-5">
+          <div className="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 border border-slate-200 shadow-sm space-y-3.5 sm:space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
-                <Sparkles className="w-5 h-5 text-yellow-500" />
-                Hasil Deteksi Isyarat AI
+                <Sparkles className="w-5 h-5 text-amber-500" />
+                <span>Hasil Tebak Bebas AI</span>
               </h3>
               {detectionResult && (
-                <span className="text-[11px] font-bold text-slate-400">
+                <span className="text-[11px] font-bold text-slate-400 tabular-nums">
                   {new Date(detectionResult.timestamp || Date.now()).toLocaleTimeString("id-ID", {
                     hour: "2-digit",
                     minute: "2-digit",
@@ -996,103 +866,181 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
 
             {detectionResult ? (
               <div className="space-y-4 animate-in fade-in duration-200">
-                {/* BIG DETECTED LETTER & STATUS BADGE */}
+                {/* DETECTED LETTER HERO */}
                 <div
-                  className={`p-4 rounded-2xl border-2 flex items-center justify-between gap-4 ${
-                    detectionResult.bintang === 3 || detectionResult.status.includes("BENAR")
+                  className={`p-4 rounded-2xl border flex items-center justify-between gap-4 ${
+                    detectionResult.hand_detected === false
+                      ? "bg-slate-50 border-slate-300"
+                      : detectionResult.bintang === 3 || detectionResult.status.includes("BENAR")
                       ? "bg-emerald-50 border-emerald-300"
                       : detectionResult.bintang === 2 || detectionResult.status.includes("MENDEKATI")
                       ? "bg-amber-50 border-amber-300"
                       : "bg-orange-50 border-orange-300"
                   }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <div className="w-16 h-16 rounded-2xl bg-white shadow-sm border border-slate-200 flex flex-col items-center justify-center font-black">
-                      <span className="text-2xl text-purple-700">
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-16 h-16 rounded-2xl bg-white shadow-xs border border-slate-200 flex flex-col items-center justify-center font-black shrink-0">
+                      <span className="text-3xl text-indigo-700 leading-none">
                         {detectionResult.detected_letter}
                       </span>
-                      <span className="text-[9px] text-slate-400 font-bold uppercase">Terdeteksi</span>
+                      <span className="text-[9px] text-slate-500 font-bold mt-1">Terdeteksi</span>
                     </div>
 
-                    <div>
-                      <span
-                        className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-black ${
-                          detectionResult.bintang === 3 || detectionResult.status.includes("BENAR")
-                            ? "bg-emerald-600 text-white"
-                            : detectionResult.bintang === 2 ||
-                              detectionResult.status.includes("MENDEKATI")
-                            ? "bg-amber-500 text-white"
-                            : "bg-orange-500 text-white"
-                        }`}
-                      >
-                        {detectionResult.status}
-                      </span>
-
-                      <div className="flex items-center gap-1 mt-1.5">
-                        {[1, 2, 3].map((starIdx) => (
-                          <Star
-                            key={starIdx}
-                            className={`w-4 h-4 ${
-                              starIdx <= (detectionResult.bintang || 2)
-                                ? "text-yellow-400 fill-yellow-400"
-                                : "text-slate-300"
-                            }`}
-                          />
-                        ))}
-                        <span className="text-xs font-black text-slate-700 ml-1.5">
-                          Skor: {detectionResult.skor_persen}%
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-1.5 flex-wrap text-xs font-black">
+                        <span
+                          className={
+                            detectionResult.bintang === 3 || detectionResult.status.includes("BENAR")
+                              ? "text-emerald-800"
+                              : detectionResult.bintang === 2 ||
+                                detectionResult.status.includes("MENDEKATI")
+                              ? "text-amber-800"
+                              : "text-orange-800"
+                          }
+                        >
+                          {detectionResult.status}
                         </span>
+                        {detectionResult.confidence_percent > 0 && (
+                          <span className="text-slate-500 font-bold tabular-nums">
+                            · Akurasi {detectionResult.confidence_percent}%
+                          </span>
+                        )}
                       </div>
+
+                      {detectionResult.hand_detected !== false && (
+                        <div className="flex items-center gap-1">
+                          {[1, 2, 3].map((starIdx) => (
+                            <Star
+                              key={starIdx}
+                              className={`w-4 h-4 ${
+                                starIdx <= (detectionResult.bintang || 2)
+                                  ? "text-amber-400 fill-amber-400"
+                                  : "text-slate-300"
+                              }`}
+                            />
+                          ))}
+                          <span className="text-xs font-black text-slate-700 ml-1 tabular-nums">
+                            Nilai {detectionResult.skor_persen}%
+                          </span>
+                        </div>
+                      )}
+
+                      {detectionResult.alternatif_huruf &&
+                        detectionResult.alternatif_huruf.trim() !== "" &&
+                        detectionResult.alternatif_huruf !== detectionResult.detected_letter && (
+                          <p className="text-[11px] text-slate-600 font-semibold">
+                            Kemiripan terdekat: Huruf{" "}
+                            <strong className="text-slate-900">
+                              {detectionResult.alternatif_huruf}
+                            </strong>
+                          </p>
+                        )}
                     </div>
                   </div>
 
-                  <button
-                    onClick={() => speakWordIndonesian(detectionResult.detected_letter)}
-                    className="p-3 bg-white text-purple-700 hover:bg-purple-100 rounded-2xl border border-purple-200 shadow-xs cursor-pointer active:scale-95"
-                    title="Dengarkan pengucapan huruf terdeteksi"
-                  >
-                    <Volume2 className="w-5 h-5" />
-                  </button>
+                  {detectedLetterKey && (
+                    <button
+                      onClick={() => speakWordIndonesian(`Huruf ${detectedLetterKey}`)}
+                      className="p-3 bg-white text-indigo-700 hover:bg-indigo-50 rounded-2xl border border-indigo-200 cursor-pointer active:scale-95 shrink-0"
+                      title="Dengarkan bunyi huruf"
+                    >
+                      <Volume2 className="w-5 h-5" />
+                    </button>
+                  )}
                 </div>
 
-                {/* MOTIVATIONAL MESSAGE */}
-                <div className="p-3.5 bg-purple-50 rounded-2xl border border-purple-200 text-xs space-y-1">
-                  <span className="font-black text-purple-950 block">Pesan Semangat:</span>
-                  <p className="text-purple-900 font-medium leading-relaxed">
-                    "{detectionResult.pesan_motivasi}"
-                  </p>
-                </div>
+                {/* ANATOMICAL THUMB-TUCK DETAIL */}
+                {detectionResult.posisi_ibu_jari_detail && (
+                  <div className="p-3.5 bg-indigo-50/70 rounded-2xl border border-indigo-200 text-xs space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-black text-indigo-950">
+                        Deteksi Letak Ibu Jari (Jempol):
+                      </span>
+                      {typeof detectionResult.jumlah_jari_menutup_atas_jempol === "number" &&
+                        ["A", "E", "M", "N", "S", "T"].includes(detectionResult.detected_letter) && (
+                          <span className="text-[11px] font-bold text-indigo-800 tabular-nums">
+                            {detectionResult.jumlah_jari_menutup_atas_jempol} jari di atas jempol
+                          </span>
+                        )}
+                    </div>
+                    <p className="text-indigo-900 font-medium leading-relaxed">
+                      {detectionResult.posisi_ibu_jari_detail}
+                    </p>
+                  </div>
+                )}
+
+                {/* VISUAL REFERENCE OF DETECTED LETTER */}
+                {detectedGuide && (
+                  <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-black text-slate-800">
+                        Bentuk Standar SIBI Huruf {detectedGuide.letter}
+                      </span>
+                      <button
+                        onClick={() => speakWordIndonesian(detectedGuide.example_word)}
+                        className="text-indigo-700 hover:text-indigo-900 font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        <span>Contoh: {detectedGuide.example_word}</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <div className="w-20 h-20 rounded-2xl bg-white border border-slate-200 flex items-center justify-center p-1.5 shrink-0">
+                        {detectedTeacherPhoto ? (
+                          <img
+                            src={detectedTeacherPhoto}
+                            alt={`Isyarat ${detectedGuide.letter}`}
+                            className="w-full h-full object-cover rounded-xl"
+                          />
+                        ) : (
+                          <SignHandSvg
+                            letter={detectedGuide.letter}
+                            className="w-16 h-16"
+                            highlight
+                          />
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-700 leading-relaxed font-medium">
+                        {detectedGuide.hand_sign_description}
+                      </p>
+                    </div>
+                  </div>
+                )}
 
                 {/* FINGER POSITION ANALYSIS */}
                 <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 text-xs space-y-1">
-                  <span className="font-black text-slate-900 block flex items-center gap-1.5">
-                    <Hand className="w-3.5 h-3.5 text-purple-600" />
-                    Analisis Posisi Jari Murid:
+                  <span className="font-black text-slate-900 flex items-center gap-1.5">
+                    <Hand className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Analisis Jari Murid:</span>
                   </span>
                   <p className="text-slate-700 leading-relaxed font-medium">
                     {detectionResult.analisis_posisi_jari}
                   </p>
                 </div>
 
-                {/* PRACTICAL TIPS */}
-                <div className="p-3.5 bg-blue-50 rounded-2xl border border-blue-200 text-xs space-y-1">
-                  <span className="font-black text-blue-950 block flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-blue-600" />
-                    Saran Agar Lebih Tepat:
+                {/* PRACTICAL IMPROVEMENT TIPS */}
+                <div className="p-3.5 bg-emerald-50/70 rounded-2xl border border-emerald-200 text-xs space-y-1">
+                  <span className="font-black text-emerald-950 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Pesan &amp; Saran Perbaikan:</span>
                   </span>
-                  <p className="text-blue-900 leading-relaxed font-medium">
+                  <p className="text-emerald-900 font-semibold">
+                    &ldquo;{detectionResult.pesan_motivasi}&rdquo;
+                  </p>
+                  <p className="text-emerald-800 leading-relaxed font-medium pt-0.5">
                     {detectionResult.saran_perbaikan}
                   </p>
                 </div>
 
-                {/* SNAPSHOT PREVIEW IF AVAILABLE */}
+                {/* ZOOMED HAND SNAPSHOT PREVIEW */}
                 {detectionResult.snapshot_url && (
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                    <span className="font-bold">Foto Isyarat yang Dianalisis:</span>
-                    <div className="w-12 h-12 rounded-lg overflow-hidden border border-slate-300">
+                    <span className="font-bold">Area Zoom Tangan yang Dianalisis:</span>
+                    <div className="w-14 h-14 rounded-xl overflow-hidden border border-slate-300 bg-slate-900">
                       <img
                         src={detectionResult.snapshot_url}
-                        alt="Snapshot Murid"
+                        alt="Zoom Tangan Murid"
                         className="w-full h-full object-cover"
                       />
                     </div>
@@ -1100,14 +1048,14 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
                 )}
               </div>
             ) : (
-              <div className="text-center py-8 space-y-2 text-slate-400">
-                <Hand className="w-10 h-10 mx-auto text-slate-300 animate-bounce" />
-                <p className="text-xs font-bold text-slate-500">
-                  Belum ada hasil deteksi.
+              <div className="text-center py-10 space-y-2.5 text-slate-500">
+                <Hand className="w-10 h-10 mx-auto text-indigo-400" />
+                <p className="text-sm font-black text-slate-700">
+                  Siap Menebak Isyarat Tanganmu!
                 </p>
-                <p className="text-[11px] max-w-xs mx-auto">
-                  Arahkan tangan murid ke kotak panduan kamera, lalu klik{" "}
-                  <strong>"Deteksi Isyarat Saya Sekarang"</strong>.
+                <p className="text-xs max-w-xs mx-auto leading-relaxed">
+                  Peragakan huruf abjad SIBI apa saja di kotak tengah kamera, lalu tekan{" "}
+                  <strong>&ldquo;Tebak Isyarat Sekarang&rdquo;</strong>.
                 </p>
               </div>
             )}
@@ -1115,17 +1063,17 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
 
           {/* SESSION PRACTICE HISTORY */}
           {sessionHistory.length > 0 && (
-            <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-sm space-y-3">
+            <div className="bg-white rounded-3xl p-5 border border-slate-200 shadow-xs space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-black text-slate-800 uppercase tracking-wide flex items-center gap-1.5">
-                  <Trophy className="w-3.5 h-3.5 text-yellow-500" />
-                  Riwayat Latihan Sesi Ini ({sessionHistory.length})
+                <span className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                  <Trophy className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Riwayat Tebak Bebas Sesi Ini ({sessionHistory.length})</span>
                 </span>
                 <button
                   onClick={() => setSessionHistory([])}
-                  className="text-[11px] font-bold text-slate-400 hover:text-red-500"
+                  className="text-[11px] font-bold text-slate-400 hover:text-rose-600 cursor-pointer"
                 >
-                  Hapus
+                  Bersihkan
                 </button>
               </div>
 
@@ -1135,20 +1083,20 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
                     key={idx}
                     className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs"
                   >
-                    <div className="flex items-center gap-2">
-                      <span className="w-6 h-6 rounded-md bg-purple-600 text-white font-black flex items-center justify-center text-xs">
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-7 h-7 rounded-lg bg-indigo-600 text-white font-black flex items-center justify-center text-xs">
                         {item.detected}
                       </span>
                       <div>
-                        <span className="font-bold text-slate-800">
-                          {practiceMode === "target" ? `Target: ${item.letter} → ` : ""}Terdeteksi {item.detected}
+                        <span className="font-bold text-slate-900">
+                          Terdeteksi Huruf {item.detected}
                         </span>
-                        <span className="block text-[10px] text-slate-400">
-                          {item.status}
+                        <span className="block text-[10px] text-slate-500">
+                          {item.status} · Keyakinan {item.confidence}%
                         </span>
                       </div>
                     </div>
-                    <span className="font-black text-purple-700 bg-purple-50 px-2 py-0.5 rounded-md text-[11px]">
+                    <span className="font-black text-indigo-700 tabular-nums text-xs">
                       {item.score}%
                     </span>
                   </div>
@@ -1158,20 +1106,6 @@ export const SignPracticeDetectionPage: React.FC<SignPracticeDetectionPageProps>
           )}
         </section>
       </div>
-
-      {/* MODAL UNGGUNG / AMBIL FOTO DATABASE SAYA UNTUK HURUF TARGET */}
-      {isUploadModalOpen && (
-        <LiveSignCaptureModal
-          letter={selectedLetter}
-          isOpen={isUploadModalOpen}
-          onClose={() => setIsUploadModalOpen(false)}
-          onSaved={() => {
-            setIsUploadModalOpen(false);
-            setCustomDbVersion((v) => v + 1);
-            playCelebrationSound();
-          }}
-        />
-      )}
     </div>
   );
 };

@@ -1,0 +1,68 @@
+[
+  {
+    "id": "rec-1792379096959-3tqra",
+    "studentName": "Tester",
+    "studentClass": "Kelas 8 SMPLB",
+    "activityType": "video_spok",
+    "targetWord": "AYAH MEMBACA BUKU",
+    "kategori": "Rangkaian Kalimat SPOK Video",
+    "skor": 98,
+    "status": "Sangat Bagus",
+    "bintang": 3,
+    "catatanDetail": "",
+    "audioDurationSeconds": 3,
+    "timestamp": 1792379096959
+  },
+  {
+    "id": "rec-1792378770847",
+    "studentName": "Tester",
+    "studentClass": "Kelas 8 SMPLB",
+    "activityType": "video_spok",
+    "targetWord": "IBU MEMASAK NASI",
+    "kategori": "Rangkaian Kalimat SPOK Video",
+    "skor": 88,
+    "status": "Sangat Bagus",
+    "bintang": 3,
+    "catatanDetail": "Menyelesaikan peragaan video isyarat SPOK lengkap.",
+    "timestamp": 1792378770847
+  },
+  {
+    "id": "rec-1792378870847",
+    "studentName": "Tester",
+    "studentClass": "Kelas 8 SMPLB",
+    "activityType": "kosa_kata_video",
+    "targetWord": "AYAH",
+    "kategori": "Keluarga & Orang",
+    "skor": 90,
+    "status": "Sangat Bagus",
+    "bintang": 3,
+    "catatanDetail": "Memperagakan isyarat SIBI figur Ayah dengan tepat.",
+    "timestamp": 1792378870847
+  },
+  {
+    "id": "rec-1792378970847",
+    "studentName": "Tester",
+    "studentClass": "Kelas 8 SMPLB",
+    "activityType": "kosa_kata_video",
+    "targetWord": "IBU",
+    "kategori": "Keluarga & Orang",
+    "skor": 88,
+    "status": "Sangat Bagus",
+    "bintang": 3,
+    "catatanDetail": "Memperagakan isyarat SIBI figur Ibu dengan tepat.",
+    "timestamp": 1792378970847
+  },
+  {
+    "id": "rec-1792379070847",
+    "studentName": "Tester",
+    "studentClass": "Kelas 8 SMPLB",
+    "activityType": "kosa_kata_video",
+    "targetWord": "GURU",
+    "kategori": "Keluarga & Orang",
+    "skor": 86,
+    "status": "Sangat Bagus",
+    "bintang": 3,
+    "catatanDetail": "Latihan isyarat Guru SIBI diselesaikan tuntas 3 kali.",
+    "timestamp": 1792379070847
+  }
+]

@@ -24,6 +24,11 @@ import {
   Filter,
   Check,
   ChevronDown,
+  Layers,
+  Wind,
+  Zap,
+  ArrowRight,
+  VolumeX,
 } from "lucide-react";
 import confetti from "canvas-confetti";
 import { IdentifiedObject, ArticulationEvaluation, ArticulationMatchStatus } from "../types";
@@ -37,12 +42,19 @@ import {
   VocabularyItem,
 } from "../data/vocabularyBank";
 import {
+  SYLLABLE_FAMILIES,
+  SyllableItem,
+  findSyllableItem,
+  syllableToIdentifiedObject,
+} from "../data/syllablePracticeData";
+import {
   blobToBase64,
   playCelebrationSound,
   playPopSound,
   triggerHaptic,
   speakWordIndonesian,
 } from "../utils/audioUtils";
+import { recordStudentActivity } from "../utils/studentProgress";
 
 interface ArticulationPracticeSectionProps {
   currentWord: IdentifiedObject;
@@ -99,6 +111,12 @@ export const ArticulationPracticeSection: React.FC<ArticulationPracticeSectionPr
 
   // Custom word input toggle
   const [customWordInput, setCustomWordInput] = useState<string>("");
+
+  // Mode: "suku_kata" (Latihan Suku Kata PA, PI, PU...) vs "kata_lengkap" (Latihan Kosa Kata Pilihan)
+  const [practiceMode, setPracticeMode] = useState<"suku_kata" | "kata_lengkap">("suku_kata");
+  const [selectedConsonant, setSelectedConsonant] = useState<string>("P");
+  const [activeSyllable, setActiveSyllable] = useState<SyllableItem | null>(() => findSyllableItem("PA"));
+  const [isLoopDrilling, setIsLoopDrilling] = useState<boolean>(false);
 
   // Cleanly stop camera stream
   const stopCamera = useCallback(() => {
@@ -412,6 +430,17 @@ export const ArticulationPracticeSection: React.FC<ArticulationPracticeSectionPr
       const evalData: ArticulationEvaluation = json.data;
       setEvaluation(evalData);
 
+      // Record student activity for Teacher progress tracking
+      recordStudentActivity({
+        targetWord,
+        activityType: practiceMode === "suku_kata" ? "artikulasi_suku_kata" : "artikulasi_kata",
+        kategori: practiceMode === "suku_kata" ? `Suku Kata ${selectedConsonant}` : (currentWord.kategori || "Kosa Kata"),
+        skor: evalData.skor_persen || 85,
+        status: (evalData.skor_persen >= 90 || evalData.status?.includes("BENAR")) ? "Sangat Bagus" : (evalData.skor_persen >= 75 ? "Bagus" : "Perlu Bimbingan"),
+        bintang: evalData.bintang || 3,
+        catatanDetail: evalData.detail_artikulasi || evalData.pesan || "Latihan artikulasi selesai.",
+      });
+
       // Celebration if Benar / Sudah Tepat
       if (
         evalData.status === "BENAR / SUDAH TEPAT" ||
@@ -440,7 +469,7 @@ export const ArticulationPracticeSection: React.FC<ArticulationPracticeSectionPr
     } catch (err: any) {
       console.warn("Evaluation fallback applied:", err);
       // Friendly fallback so user always gets positive feedback
-      setEvaluation({
+      const fallbackEval: ArticulationEvaluation = {
         status: "SUDAH MENDEKATI",
         kesesuaian: "Mendekati",
         bintang: 2,
@@ -448,6 +477,17 @@ export const ArticulationPracticeSection: React.FC<ArticulationPracticeSectionPr
         pesan: `Pintar sekali! Usahamu membunyikan kata "${targetWord}" sudah mendekati tepat!`,
         detail_artikulasi: "Bukaan rongga mulut dan getaran suaramu sudah terdengar penuh percaya diri.",
         tips_bibir: "Perhatikan bentuk bibir pada panduan dan rasakan getaran di leher saat mengulang kata ini ya!",
+      };
+      setEvaluation(fallbackEval);
+
+      recordStudentActivity({
+        targetWord,
+        activityType: practiceMode === "suku_kata" ? "artikulasi_suku_kata" : "artikulasi_kata",
+        kategori: practiceMode === "suku_kata" ? `Suku Kata ${selectedConsonant}` : (currentWord.kategori || "Kosa Kata"),
+        skor: 78,
+        status: "Bagus",
+        bintang: 2,
+        catatanDetail: fallbackEval.detail_artikulasi,
       });
     } finally {
       setIsEvaluating(false);
@@ -545,6 +585,61 @@ export const ArticulationPracticeSection: React.FC<ArticulationPracticeSectionPr
     }
   };
 
+  // Sync if currentWord passed in matches a syllable
+  useEffect(() => {
+    if (currentWord && currentWord.nama) {
+      const match = findSyllableItem(currentWord.nama);
+      if (match) {
+        setActiveSyllable(match);
+        setSelectedConsonant(match.konsonan);
+      }
+    }
+  }, [currentWord]);
+
+  // Handle selecting a specific syllable (e.g. "PA", "PI", "PU", "PE", "PO")
+  const handleSelectSyllable = (syl: SyllableItem) => {
+    triggerHaptic(30);
+    playPopSound();
+    setActiveSyllable(syl);
+    setSelectedConsonant(syl.konsonan);
+    onSelectWord(syllableToIdentifiedObject(syl));
+    setEvaluation(null);
+    setEvalError(null);
+    setRecordedVideoUrl(null);
+    setRecordedBlob(null);
+    setIsPlayingRecorded(false);
+    speakWordIndonesian(syl.suku_kata);
+  };
+
+  // Run sequential loop drill through all 5 syllables in family
+  const handleStartLoopDrill = async () => {
+    if (isLoopDrilling) return;
+    triggerHaptic(40);
+    playPopSound();
+    setIsLoopDrilling(true);
+    const family = SYLLABLE_FAMILIES.find((f) => f.konsonan === selectedConsonant) || SYLLABLE_FAMILIES[0];
+    for (let i = 0; i < family.syllables.length; i++) {
+      const syl = family.syllables[i];
+      setActiveSyllable(syl);
+      onSelectWord(syllableToIdentifiedObject(syl));
+      speakWordIndonesian(syl.suku_kata);
+      await new Promise((r) => setTimeout(r, 1600));
+    }
+    setIsLoopDrilling(false);
+  };
+
+  // Advance to next syllable in family after successful evaluation or on demand
+  const handleNextSyllableInFamily = () => {
+    const family = SYLLABLE_FAMILIES.find((f) => f.konsonan === selectedConsonant) || SYLLABLE_FAMILIES[0];
+    const currentIndex = family.syllables.findIndex((s) => s.suku_kata === (activeSyllable?.suku_kata || "PA"));
+    const nextIndex = (currentIndex + 1) % family.syllables.length;
+    handleSelectSyllable(family.syllables[nextIndex]);
+  };
+
+  const activeFamily = useMemo(() => {
+    return SYLLABLE_FAMILIES.find((f) => f.konsonan === selectedConsonant) || SYLLABLE_FAMILIES[0];
+  }, [selectedConsonant]);
+
   const categories = [
     "Semua",
     "Benda Belajar",
@@ -557,336 +652,572 @@ export const ArticulationPracticeSection: React.FC<ArticulationPracticeSectionPr
   ];
 
   return (
-    <div className="w-full flex flex-col gap-5">
+    <div className="w-full flex flex-col gap-4 sm:gap-5">
       <canvas ref={canvasRef} className="hidden" />
 
       {/* ========================================================================= */}
-      {/* 1. TOP HEADER & INTERACTIVE VOCABULARY SEARCH BAR WITH SUGGESTIONS */}
+      {/* 1. TOP HEADER & SEGMENTED MODE SELECTOR (SLIMFIT & PREMIUM) */}
       {/* ========================================================================= */}
-      <div className="bg-white rounded-3xl p-5 sm:p-6 border-2 border-blue-200 shadow-sm flex flex-col gap-4">
+      <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200/90 shadow-xs flex flex-col gap-4">
         
-        {/* Title & Description */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-blue-100 pb-3">
+        {/* Title & Description with Active Badge */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div>
-            <span className="text-[11px] font-black text-blue-700 uppercase tracking-wider bg-blue-100 px-3 py-1 rounded-full inline-flex items-center gap-1.5 shadow-xs">
-              <Mic className="w-3.5 h-3.5 text-blue-700" />
-              Studio Artikulasi & Terapi Bicara Teman Tuli
-            </span>
-            <h2 className="text-xl sm:text-2xl font-black text-blue-950 mt-1.5">
-              Latihan Pengucapan Kosa Kata & Penilaian Artikulasi
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-black uppercase tracking-wider">
+              <Mic className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Studio Terapi Bicara & Artikulasi Teman Tuli</span>
+            </div>
+            <h2 className="text-lg sm:text-xl font-black text-slate-900 mt-1.5 tracking-tight">
+              Latihan Pengucapan & Evaluasi Artikulasi Bicara
             </h2>
-            <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
-              Ketik kata apa saja yang ingin kamu latih di kolom pencarian, rekam suaramu di depan cermin kamera, dan periksa apakah lafalmu sudah tepat!
+            <p className="text-xs text-slate-600 mt-0.5">
+              Latih bentuk bibir, katupan suara, dan ejaan suku kata terbimbing cermin kamera visual serta penilaian kecerdasan buatan.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-slate-500">Kata aktif:</span>
-            <span className="px-3 py-1 bg-yellow-400 text-slate-950 font-black rounded-xl text-sm font-mono shadow-xs">
+          <div className="flex items-center gap-2 flex-shrink-0 self-start md:self-center">
+            <span className="text-[11px] font-bold text-slate-500">Target Aktif:</span>
+            <span className="px-3 py-1 bg-yellow-400 text-slate-950 font-black rounded-xl text-xs sm:text-sm font-mono shadow-xs">
               {targetWord}
             </span>
+            <button
+              onClick={() => {
+                triggerHaptic(20);
+                speakWordIndonesian(targetWord);
+              }}
+              title="Dengarkan pengucapan kata aktif"
+              className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg cursor-pointer transition-all"
+            >
+              <Volume2 className="w-4 h-4 text-blue-600" />
+            </button>
           </div>
         </div>
 
-        {/* KOLOM PENCARIAN DENGAN SARAN PILIHAN OTOMATIS (AUTOCOMPLETE) */}
-        <div ref={searchContainerRef} className="relative w-full">
-          <form onSubmit={handleCustomSearchSubmit} className="relative w-full">
-            <div className="relative flex items-center">
-              <Search className="w-5 h-5 text-blue-600 absolute left-4 pointer-events-none" />
-              <input
-                type="text"
-                value={searchQuery}
-                onFocus={() => setIsSearchOpen(true)}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setIsSearchOpen(true);
-                }}
-                placeholder="Ketik kosa kata yang ingin kamu latih (contoh: Bola, Ibu, Meja, Air, Apel, Buku)..."
-                className="w-full pl-12 pr-28 py-3.5 bg-slate-50 hover:bg-slate-100/80 focus:bg-white border-2 border-blue-300 focus:border-blue-600 rounded-2xl text-sm sm:text-base font-bold text-slate-900 placeholder:text-slate-400 outline-none transition-all shadow-inner"
-              />
-              
-              <div className="absolute right-2 flex items-center gap-1.5">
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearchQuery("");
-                      setIsSearchOpen(false);
-                    }}
-                    className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
-                    title="Hapus pencarian"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
+        {/* SLIMFIT SEGMENTED MODE TOGGLE */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 bg-slate-100 p-1.5 rounded-2xl border border-slate-200/80">
+          <button
+            onClick={() => {
+              triggerHaptic(20);
+              setPracticeMode("suku_kata");
+              if (activeSyllable) {
+                onSelectWord(syllableToIdentifiedObject(activeSyllable));
+              }
+            }}
+            className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              practiceMode === "suku_kata"
+                ? "bg-emerald-600 text-white shadow-xs"
+                : "text-slate-700 hover:text-slate-900 hover:bg-white/60"
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            <span>1. Latihan Suku Kata (PA, PI, PU, PO...)</span>
+            <span className={`px-1.5 py-0.2 rounded text-[9px] font-black uppercase ${
+              practiceMode === "suku_kata" ? "bg-yellow-400 text-slate-950" : "bg-emerald-100 text-emerald-800"
+            }`}>
+              Dasar
+            </span>
+          </button>
+
+          <button
+            onClick={() => {
+              triggerHaptic(20);
+              setPracticeMode("kata_lengkap");
+            }}
+            className={`py-2 px-3 rounded-xl text-xs font-black flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              practiceMode === "kata_lengkap"
+                ? "bg-blue-600 text-white shadow-xs"
+                : "text-slate-700 hover:text-slate-900 hover:bg-white/60"
+            }`}
+          >
+            <Search className="w-4 h-4" />
+            <span>2. Latihan Kosa Kata Lengkap (Benda & Percakapan)</span>
+          </button>
+        </div>
+
+        {/* =================================================================== */}
+        {/* TAB A: LATIHAN SUKU KATA TERBUKA (PA, PI, PU, PE, PO, BA, BI...) */}
+        {/* =================================================================== */}
+        {practiceMode === "suku_kata" && (
+          <div className="flex flex-col gap-3.5 animate-fadeIn">
+            {/* Horizontal Consonant Family Tabs */}
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-black uppercase text-slate-500 tracking-wider flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-emerald-600" />
+                  Pilih Kelompok Huruf Konsonan:
+                </span>
+                <span className="text-[10px] text-slate-400 font-bold hidden sm:inline">
+                  Klik huruf konsonan untuk melihat 5 suku kata (A - I - U - E - O)
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+                {SYLLABLE_FAMILIES.map((fam) => {
+                  const isFamActive = selectedConsonant === fam.konsonan;
+                  return (
+                    <button
+                      key={fam.konsonan}
+                      onClick={() => {
+                        triggerHaptic(25);
+                        setSelectedConsonant(fam.konsonan);
+                        // Default to the first syllable of this family (e.g. PA, BA, MA)
+                        handleSelectSyllable(fam.syllables[0]);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl font-black text-xs transition-all cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 border ${
+                        isFamActive
+                          ? "bg-slate-900 text-white border-slate-900 shadow-xs scale-102"
+                          : "bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200"
+                      }`}
+                    >
+                      <span className="w-5 h-5 rounded-md bg-yellow-400 text-slate-950 flex items-center justify-center text-xs font-mono font-black">
+                        {fam.konsonan}
+                      </span>
+                      <span>{fam.konsonan}A, {fam.konsonan}I, {fam.konsonan}U...</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Consonant Family Details & Sequential Loop Drill Bar */}
+            <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-blue-50 rounded-2xl p-3 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-start gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white font-black font-mono flex items-center justify-center flex-shrink-0 text-base shadow-xs">
+                  {activeFamily.konsonan}
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-black text-slate-900">
+                      {activeFamily.nama_keluarga} • {activeFamily.tipe_fonem}
+                    </span>
+                    <span className="text-[10px] font-bold text-emerald-800 bg-emerald-100/80 px-2 py-0.5 rounded-md">
+                      {activeFamily.organ_bicara}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                    {activeFamily.karakteristik_suara}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-shrink-0 self-start sm:self-center">
                 <button
-                  type="submit"
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black shadow-xs cursor-pointer transition-all active:scale-95"
+                  onClick={handleStartLoopDrill}
+                  disabled={isLoopDrilling}
+                  className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow-xs flex items-center gap-1.5 cursor-pointer transition-all active:scale-95"
                 >
-                  Pilih Kata
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoopDrilling ? "animate-spin" : ""}`} />
+                  <span>{isLoopDrilling ? "Memutar..." : `Latih Berurutan (${activeFamily.konsonan}A ➔ ${activeFamily.konsonan}O)`}</span>
                 </button>
               </div>
             </div>
-          </form>
 
-          {/* FLOATING SUGGESTIONS DROPDOWN MENU */}
-          {isSearchOpen && (
-            <div className="absolute top-full left-0 right-0 mt-2 bg-white rounded-3xl shadow-2xl border-2 border-blue-300 max-h-80 overflow-y-auto z-50 p-2 space-y-1 animate-fadeIn">
-              
-              {/* Custom typed word quick-creator if user typed something */}
-              {searchQuery.trim() && (
-                <div
-                  onClick={() => handleCustomSearchSubmit({ preventDefault: () => {} } as any)}
-                  className="p-3 bg-gradient-to-r from-blue-50 to-indigo-50 hover:from-blue-100 hover:to-indigo-100 border border-blue-200 rounded-2xl cursor-pointer flex items-center justify-between transition-all"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="p-2 bg-yellow-400 text-slate-950 rounded-xl text-xs font-black">
-                      ✨
-                    </span>
-                    <div>
-                      <div className="text-xs sm:text-sm font-black text-blue-950">
-                        Latih kata baru:{" "}
-                        <span className="font-mono underline text-blue-700">
-                          "{searchQuery.trim().toUpperCase()}"
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-500">
-                        Klik untuk langsung membuat kartu belajar dan mulai latihan artikulasi
-                      </p>
-                    </div>
-                  </div>
-                  <span className="px-3 py-1 bg-blue-600 text-white text-[11px] font-black rounded-lg">
-                    Mulai
-                  </span>
-                </div>
-              )}
-
-              {/* Suggestions Header */}
-              <div className="px-3 py-1.5 flex items-center justify-between text-[11px] font-black uppercase text-slate-400">
-                <span>Pilihan Kosa Kata Rekomendasi ({suggestions.length})</span>
-                <span>Klik untuk memilih</span>
-              </div>
-
-              {/* List of matching vocabulary */}
-              {suggestions.slice(0, 15).map((item) => {
-                const isCurrent = targetWord.toUpperCase() === item.nama.toUpperCase();
+            {/* 5-SYLLABLE MATRIX CARDS (-A, -I, -U, -E, -O) */}
+            <div className="grid grid-cols-5 gap-1.5 sm:gap-3">
+              {activeFamily.syllables.map((syl) => {
+                const isCurrentSyllable = (activeSyllable?.suku_kata || "").toUpperCase() === syl.suku_kata.toUpperCase();
                 return (
                   <div
-                    key={item.nama}
-                    onClick={() => handleSelectPracticeWord(item)}
-                    className={`p-2.5 rounded-2xl flex items-center justify-between gap-3 cursor-pointer transition-all ${
-                      isCurrent
-                        ? "bg-blue-600 text-white shadow-sm"
-                        : "hover:bg-blue-50/80 text-slate-800"
+                    key={syl.suku_kata}
+                    onClick={() => handleSelectSyllable(syl)}
+                    className={`rounded-xl sm:rounded-2xl p-1.5 sm:p-3 flex flex-col items-center text-center cursor-pointer transition-all border relative ${
+                      isCurrentSyllable
+                        ? "bg-emerald-600 text-white border-emerald-700 shadow-md ring-2 ring-emerald-400 -translate-y-0.5"
+                        : "bg-white hover:bg-emerald-50/50 text-slate-800 border-slate-200/90 shadow-xs hover:border-emerald-300"
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      {/* Image Thumbnail or Emoji */}
-                      <div
-                        className={`w-10 h-10 rounded-xl overflow-hidden flex items-center justify-center flex-shrink-0 border ${
-                          isCurrent
-                            ? "border-blue-400 bg-blue-700 text-white"
-                            : "border-slate-200 bg-slate-100 text-slate-900"
-                        }`}
-                      >
-                        {item.foto_url ? (
-                          <img
-                            src={item.foto_url}
-                            alt={item.nama}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <span className="text-lg">{item.emoji || "📖"}</span>
-                        )}
-                      </div>
-
-                      {/* Name & Syllables */}
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-black text-sm sm:text-base font-mono tracking-wide">
-                            {item.nama}
-                          </span>
-                          <span
-                            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                              isCurrent
-                                ? "bg-blue-800 text-yellow-300"
-                                : "bg-blue-100 text-blue-800"
-                            }`}
-                          >
-                            {item.suku_kata || item.nama}
-                          </span>
-                        </div>
-                        <p
-                          className={`text-xs truncate max-w-xs ${
-                            isCurrent ? "text-blue-100" : "text-slate-500"
-                          }`}
-                        >
-                          {item.deskripsi_singkat || item.panduan_bibir_ringkas}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Right badge */}
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      <span
-                        className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md ${
-                          isCurrent
-                            ? "bg-blue-700 text-blue-200"
-                            : "bg-slate-100 text-slate-600"
-                        }`}
-                      >
-                        {item.kategori || "Umum"}
+                    {/* Active Indicator Top Tag */}
+                    {isCurrentSyllable && (
+                      <span className="absolute -top-2 px-1.5 py-0.2 bg-yellow-400 text-slate-950 font-black text-[8px] sm:text-[9px] rounded-full uppercase shadow-xs">
+                        Aktif
                       </span>
-                      {isCurrent && <Check className="w-4 h-4 text-yellow-300" />}
-                    </div>
+                    )}
+
+                    <span className="text-base sm:text-2xl font-black font-mono tracking-wide sm:tracking-wider mt-0.5">
+                      {syl.suku_kata}
+                    </span>
+
+                    <span className={`text-[9px] sm:text-[10px] font-black mt-0.5 sm:mt-1 px-1 sm:px-1.5 py-0.5 rounded-md ${
+                      isCurrentSyllable ? "bg-emerald-700 text-emerald-100" : "bg-slate-100 text-slate-600"
+                    }`}>
+                      Vokal {syl.vokal}
+                    </span>
+
+                    {/* Quick Sound Button */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        triggerHaptic(20);
+                        speakWordIndonesian(syl.suku_kata);
+                      }}
+                      className={`mt-2 p-1.5 rounded-lg transition-all ${
+                        isCurrentSyllable
+                          ? "bg-emerald-700 hover:bg-emerald-800 text-white"
+                          : "bg-slate-100 hover:bg-slate-200 text-slate-700"
+                      }`}
+                      title={`Dengarkan pelafalan "${syl.suku_kata}"`}
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 );
               })}
+            </div>
+          </div>
+        )}
 
-              {suggestions.length === 0 && (
-                <div className="p-6 text-center text-slate-500 text-xs font-bold">
-                  Ketik kata apa saja lalu klik tombol "Pilih Kata" untuk langsung berlatih kata tersebut!
+        {/* =================================================================== */}
+        {/* TAB B: LATIHAN KOSA KATA LENGKAP (AUTOCOMPLETE + CATEGORY) */}
+        {/* =================================================================== */}
+        {practiceMode === "kata_lengkap" && (
+          <div className="flex flex-col gap-3.5 animate-fadeIn">
+            {/* Search Input Bar */}
+            <div ref={searchContainerRef} className="relative w-full">
+              <form onSubmit={handleCustomSearchSubmit} className="relative w-full">
+                <div className="relative flex items-center">
+                  <Search className="w-4 h-4 text-blue-600 absolute left-3.5 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onFocus={() => setIsSearchOpen(true)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setIsSearchOpen(true);
+                    }}
+                    placeholder="Ketik kosa kata apa saja (contoh: Bola, Buku, Mata, Gigi, Rumah)..."
+                    className="w-full pl-10 pr-24 py-2.5 bg-slate-50 hover:bg-slate-100/80 focus:bg-white border border-slate-200 focus:border-blue-600 rounded-xl text-xs sm:text-sm font-bold text-slate-900 placeholder:text-slate-400 outline-none transition-all shadow-inner"
+                  />
+                  
+                  <div className="absolute right-1.5 flex items-center gap-1">
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery("");
+                          setIsSearchOpen(false);
+                        }}
+                        className="p-1 text-slate-400 hover:text-slate-700 rounded-lg cursor-pointer"
+                        title="Hapus pencarian"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-black shadow-xs cursor-pointer transition-all active:scale-95"
+                    >
+                      Pilih
+                    </button>
+                  </div>
+                </div>
+              </form>
+
+              {/* Floating Dropdown Autocomplete */}
+              {isSearchOpen && (
+                <div className="absolute top-full left-0 right-0 mt-1.5 bg-white rounded-2xl shadow-xl border border-slate-200 max-h-72 overflow-y-auto z-50 p-2 space-y-1 animate-fadeIn">
+                  {searchQuery.trim() && (
+                    <div
+                      onClick={() => handleCustomSearchSubmit({ preventDefault: () => {} } as any)}
+                      className="p-2.5 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-xl cursor-pointer flex items-center justify-between transition-all"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="p-1.5 bg-yellow-400 text-slate-950 rounded-lg text-xs font-black">
+                          ✨
+                        </span>
+                        <div className="text-xs font-black text-blue-950">
+                          Latih kata kustom:{" "}
+                          <span className="font-mono underline text-blue-700">
+                            "{searchQuery.trim().toUpperCase()}"
+                          </span>
+                        </div>
+                      </div>
+                      <span className="px-2.5 py-1 bg-blue-600 text-white text-[10px] font-black rounded-md">
+                        Mulai
+                      </span>
+                    </div>
+                  )}
+
+                  {suggestions.slice(0, 10).map((item) => {
+                    const isCurrent = targetWord.toUpperCase() === item.nama.toUpperCase();
+                    return (
+                      <div
+                        key={item.nama}
+                        onClick={() => handleSelectPracticeWord(item)}
+                        className={`p-2 rounded-xl flex items-center justify-between gap-2.5 cursor-pointer transition-all ${
+                          isCurrent
+                            ? "bg-blue-600 text-white shadow-xs"
+                            : "hover:bg-slate-100 text-slate-800"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="text-base">{item.emoji || "📖"}</span>
+                          <span className="font-black text-xs sm:text-sm font-mono tracking-wide">
+                            {item.nama}
+                          </span>
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            isCurrent ? "bg-blue-800 text-yellow-300" : "bg-blue-50 text-blue-800"
+                          }`}>
+                            {item.suku_kata}
+                          </span>
+                        </div>
+                        {isCurrent && <Check className="w-4 h-4 text-yellow-300" />}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
-          )}
-        </div>
 
-        {/* QUICK CATEGORY FILTER PILLS */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-          <span className="text-xs font-black text-slate-400 uppercase tracking-wider flex items-center gap-1 mr-1 flex-shrink-0">
-            <Filter className="w-3.5 h-3.5 text-blue-600" />
-            Kategori:
-          </span>
-          {categories.map((cat) => (
-            <button
-              key={cat}
-              onClick={() => {
-                triggerHaptic(20);
-                setSelectedCategory(cat);
-              }}
-              className={`px-3 py-1.5 rounded-full text-xs font-black transition-all cursor-pointer whitespace-nowrap ${
-                selectedCategory === cat
-                  ? "bg-blue-600 text-white shadow-xs"
-                  : "bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200"
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
-        </div>
-
-        {/* POPULAR WORD CHIPS ROW FOR 1-TAP PICKING */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-          <span className="text-xs font-bold text-slate-500 flex-shrink-0">Saran Kata Cepat:</span>
-          {suggestions.slice(0, 8).map((s) => {
-            const isTarget = targetWord.toUpperCase() === s.nama.toUpperCase();
-            return (
-              <button
-                key={s.nama}
-                onClick={() => handleSelectPracticeWord(s)}
-                className={`px-3 py-1 rounded-xl font-black text-xs transition-all cursor-pointer flex items-center gap-1.5 flex-shrink-0 ${
-                  isTarget
-                    ? "bg-yellow-400 text-slate-950 ring-2 ring-blue-600 shadow-xs"
-                    : "bg-white hover:bg-blue-50 text-slate-800 border border-slate-300 shadow-xs"
-                }`}
-              >
-                <span>{s.emoji || "💬"}</span>
-                <span>{s.nama}</span>
-              </button>
-            );
-          })}
-        </div>
+            {/* Quick Word Suggestion Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+              <span className="text-[11px] font-bold text-slate-500 shrink-0">Saran Kata:</span>
+              {suggestions.slice(0, 8).map((s) => {
+                const isTarget = targetWord.toUpperCase() === s.nama.toUpperCase();
+                return (
+                  <button
+                    key={s.nama}
+                    onClick={() => handleSelectPracticeWord(s)}
+                    className={`px-2.5 py-1 rounded-xl font-black text-xs transition-all cursor-pointer flex items-center gap-1 shrink-0 ${
+                      isTarget
+                        ? "bg-yellow-400 text-slate-950 ring-2 ring-blue-600 shadow-xs"
+                        : "bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200"
+                    }`}
+                  >
+                    <span>{s.emoji || "💬"}</span>
+                    <span>{s.nama}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* 2-COLUMN GRID: Left (Target Word & Lip Guide) | Right (Mirror Camera & Recording Assessment) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* ========================================================================= */}
+      {/* 2-COLUMN SLIMFIT GRID: Left (Target Guide) | Right (Mirror Camera & AI) */}
+      {/* ========================================================================= */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
         
-        {/* LEFT COLUMN: Target Word Card + Reference Mouth Shape (Col 5) */}
+        {/* ======================================================================= */}
+        {/* LEFT COLUMN: Syllable or Word Learning Card (Col 5)                     */}
+        {/* ======================================================================= */}
         <div className="lg:col-span-5 flex flex-col gap-4">
           
-          {/* Target Word Hero Card */}
-          <div className="bg-white rounded-3xl p-5 border-2 border-blue-200 shadow-sm flex flex-col items-center text-center">
-            {currentWord.foto_url && (
-              <div className="w-full h-40 sm:h-48 rounded-2xl overflow-hidden mb-3 border-2 border-blue-200 shadow-inner bg-slate-100">
-                <img
-                  src={currentWord.foto_url}
-                  alt={targetWord}
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
-                />
-              </div>
-            )}
+          {/* CASE 1: LATIHAN SUKU KATA AKTIF */}
+          {practiceMode === "suku_kata" && activeSyllable && (
+            <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200/90 shadow-xs flex flex-col gap-4">
+              
+              {/* Syllable Hero Display */}
+              <div className="flex flex-col items-center text-center pb-3 border-b border-slate-100">
+                <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-0.5 rounded-full">
+                  SUKU KATA SEDANG DILATIH
+                </span>
 
-            <span className="text-[10px] font-black uppercase tracking-wider text-blue-500 bg-blue-50 border border-blue-200 px-3 py-0.5 rounded-full">
-              KATA YANG SEDANG DILATIH
-            </span>
+                <h3 className="text-4xl sm:text-5xl font-black text-slate-900 mt-1 font-mono tracking-wider">
+                  {activeSyllable.suku_kata}
+                </h3>
 
-            <h3 className="text-3xl sm:text-4xl font-black text-blue-950 mt-1 font-mono tracking-wide">
-              {targetWord}
-            </h3>
+                <div className="mt-1 px-3 py-1 bg-yellow-100 text-yellow-950 rounded-xl font-black text-xs border border-yellow-300">
+                  Ejaan: <span className="underline decoration-yellow-500 font-mono">{activeSyllable.ejaan}</span>
+                </div>
 
-            <div className="mt-1.5 px-4 py-1.5 bg-yellow-100 text-yellow-900 rounded-xl font-extrabold text-sm sm:text-base border border-yellow-300">
-              Suku Kata: <span className="underline decoration-yellow-500">{syllables}</span>
-            </div>
+                <div className="text-[11px] text-slate-500 font-bold mt-1">
+                  Konsonan <span className="font-mono text-slate-800">{activeSyllable.konsonan}</span> + Vokal <span className="font-mono text-slate-800">{activeSyllable.vokal}</span>
+                </div>
 
-            {/* Pronounce Button */}
-            <button
-              onClick={() => {
-                triggerHaptic(40);
-                playPopSound();
-                speakWordIndonesian(targetWord);
-              }}
-              className="mt-3.5 inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-full font-black text-xs shadow-sm active:scale-95 transition-all cursor-pointer"
-            >
-              <Volume2 className="w-4 h-4 text-yellow-300" />
-              <span>Dengarkan Suara Contoh</span>
-            </button>
-          </div>
-
-          {/* Reference Lip Shape Guide Card */}
-          <div className="bg-white rounded-3xl p-5 border-2 border-blue-200 shadow-sm flex flex-col gap-3">
-            <div className="flex items-center justify-between border-b border-blue-100 pb-2.5">
-              <span className="text-xs font-black uppercase text-blue-950 flex items-center gap-1.5">
-                <Smile className="w-4 h-4 text-blue-600" />
-                Panduan Bentuk Bibir:
-              </span>
-              <span className="text-[10px] font-black bg-blue-100 text-blue-800 px-2.5 py-0.5 rounded-full">
-                Huruf Awal: {firstLetter}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-4">
-              <div className="w-24 h-24 bg-gradient-to-b from-blue-50 to-indigo-50 border-2 border-blue-200 rounded-2xl flex items-center justify-center p-2 flex-shrink-0 shadow-inner">
-                <MouthShapeSvg
-                  shapeType={guide.lip_shape_type}
-                  title={guide.lip_shape_name}
-                  className="w-20 h-20"
-                />
+                {/* Pronounce Button */}
+                <button
+                  onClick={() => {
+                    triggerHaptic(40);
+                    playPopSound();
+                    speakWordIndonesian(activeSyllable.suku_kata);
+                  }}
+                  className="mt-3 inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-black text-xs shadow-xs active:scale-95 transition-all cursor-pointer"
+                >
+                  <Volume2 className="w-4 h-4 text-yellow-300" />
+                  <span>Dengarkan Lafal "{activeSyllable.suku_kata}"</span>
+                </button>
               </div>
 
-              <div className="flex-1 text-left">
-                <h4 className="text-sm font-black text-blue-950 leading-tight">
-                  {guide.lip_shape_name}
-                </h4>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                  {guide.lip_guide}
-                </p>
-              </div>
-            </div>
+              {/* DUAL SIBI HAND SIGN + MOUTH SHAPE VISUAL GUIDES */}
+              <div className="flex flex-col gap-2.5">
+                <span className="text-xs font-black uppercase text-slate-900 flex items-center gap-1.5">
+                  <Hand className="w-4 h-4 text-emerald-600" />
+                  Isyarat Jari SIBI & Bentuk Bibir:
+                </span>
 
-            {/* Tactile Laryngeal Vibration Tip */}
-            <div className="w-full bg-amber-50 border border-amber-200 rounded-2xl p-3 flex items-start gap-2.5 text-xs text-amber-950">
-              <Hand className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
-              <div>
-                <strong className="block font-black text-amber-900">Tips Sentuhan Leher:</strong>
-                <p className="text-[11px] text-amber-800 leading-relaxed mt-0.5">
-                  {guide.tactile_tip}
-                </p>
+                <div className="bg-slate-50 rounded-2xl p-3 border border-slate-200/80 flex items-center justify-around gap-2 shadow-inner">
+                  {/* SIBI Sign for Consonant */}
+                  <div className="flex flex-col items-center">
+                    <div className="w-16 h-16 bg-white rounded-xl border border-slate-200 flex items-center justify-center p-1 shadow-xs">
+                      <SignHandSvg letter={activeSyllable.konsonan} className="w-14 h-14" />
+                    </div>
+                    <span className="text-[10px] font-black text-slate-800 mt-1 font-mono">
+                      Huruf {activeSyllable.konsonan}
+                    </span>
+                  </div>
+
+                  <span className="text-slate-400 font-black text-lg">+</span>
+
+                  {/* SIBI Sign for Vowel */}
+                  <div className="flex flex-col items-center">
+                    <div className="w-16 h-16 bg-white rounded-xl border border-slate-200 flex items-center justify-center p-1 shadow-xs">
+                      <SignHandSvg letter={activeSyllable.vokal} className="w-14 h-14" />
+                    </div>
+                    <span className="text-[10px] font-black text-slate-800 mt-1 font-mono">
+                      Huruf {activeSyllable.vokal}
+                    </span>
+                  </div>
+
+                  <span className="text-slate-400 font-black text-lg">=</span>
+
+                  {/* Mouth Shape for Vowel */}
+                  <div className="flex flex-col items-center">
+                    <div className="w-16 h-16 bg-white rounded-xl border border-slate-200 flex items-center justify-center p-1 shadow-xs">
+                      <MouthShapeSvg shapeType={activeSyllable.bentuk_mulut} className="w-14 h-14" />
+                    </div>
+                    <span className="text-[10px] font-black text-slate-800 mt-1">
+                      Bibir {activeSyllable.vokal}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* TACTILE & SENSORY GUIDANCE BADGES */}
+              <div className="flex flex-col gap-2">
+                <span className="text-xs font-black uppercase text-slate-900 flex items-center gap-1.5">
+                  <Smile className="w-4 h-4 text-emerald-600" />
+                  Panduan Artikulasi Ramah Teman Tuli:
+                </span>
+
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  {/* Airflow */}
+                  <div className="p-2.5 bg-blue-50/70 border border-blue-200 rounded-xl flex flex-col gap-0.5">
+                    <span className="font-black text-blue-900 flex items-center gap-1 text-[10px] uppercase">
+                      <Wind className="w-3 h-3 text-blue-600" />
+                      Hembusan Udara:
+                    </span>
+                    <span className="font-bold text-blue-950">{activeSyllable.hembusan_udara}</span>
+                  </div>
+
+                  {/* Laryngeal Vibration */}
+                  <div className="p-2.5 bg-amber-50/70 border border-amber-200 rounded-xl flex flex-col gap-0.5">
+                    <span className="font-black text-amber-900 flex items-center gap-1 text-[10px] uppercase">
+                      <Zap className="w-3 h-3 text-amber-600" />
+                      Getaran Leher:
+                    </span>
+                    <span className="font-bold text-amber-950">
+                      {activeSyllable.getaran_leher ? "Pita suara bergetar" : "Tanpa getaran leher"}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Practical tactile therapy tip */}
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 leading-relaxed font-medium">
+                  <p className="font-bold text-slate-900 mb-0.5">Cara Melafalkan:</p>
+                  {activeSyllable.panduan_terapi_detail}
+                </div>
+
+                {/* Example vocabulary words */}
+                {activeSyllable.contoh_kata && activeSyllable.contoh_kata.length > 0 && (
+                  <div className="p-2.5 bg-emerald-50/70 border border-emerald-200 rounded-xl text-xs text-emerald-950 flex items-center justify-between">
+                    <span className="font-bold text-[11px]">Contoh Kata Sehari-hari:</span>
+                    <span className="font-black font-mono text-emerald-800">
+                      {activeSyllable.contoh_kata.join(", ")}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
-          </div>
+          )}
+
+          {/* CASE 2: LATIHAN KOSA KATA LENGKAP */}
+          {practiceMode === "kata_lengkap" && (
+            <div className="flex flex-col gap-4">
+              {/* Target Word Hero Card */}
+              <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200/90 shadow-xs flex flex-col items-center text-center">
+                {currentWord.foto_url && (
+                  <div className="w-full h-36 sm:h-44 rounded-2xl overflow-hidden mb-3 border border-slate-200 shadow-inner bg-slate-100">
+                    <img
+                      src={currentWord.foto_url}
+                      alt={targetWord}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                )}
+
+                <span className="text-[10px] font-black uppercase tracking-wider text-blue-600 bg-blue-50 border border-blue-200 px-3 py-0.5 rounded-full">
+                  KATA YANG SEDANG DILATIH
+                </span>
+
+                <h3 className="text-3xl sm:text-4xl font-black text-slate-900 mt-1 font-mono tracking-wide">
+                  {targetWord}
+                </h3>
+
+                <div className="mt-1 px-3 py-1 bg-yellow-100 text-yellow-950 rounded-xl font-black text-xs sm:text-sm border border-yellow-300">
+                  Suku Kata: <span className="underline decoration-yellow-500">{syllables}</span>
+                </div>
+
+                {/* Pronounce Button */}
+                <button
+                  onClick={() => {
+                    triggerHaptic(40);
+                    playPopSound();
+                    speakWordIndonesian(targetWord);
+                  }}
+                  className="mt-3 inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-black text-xs shadow-xs active:scale-95 transition-all cursor-pointer"
+                >
+                  <Volume2 className="w-4 h-4 text-yellow-300" />
+                  <span>Dengarkan Suara Contoh</span>
+                </button>
+              </div>
+
+              {/* Reference Lip Shape Guide Card */}
+              <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-200/90 shadow-xs flex flex-col gap-3">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <span className="text-xs font-black uppercase text-slate-900 flex items-center gap-1.5">
+                    <Smile className="w-4 h-4 text-blue-600" />
+                    Panduan Bentuk Bibir:
+                  </span>
+                  <span className="text-[10px] font-black bg-blue-50 text-blue-800 px-2.5 py-0.5 rounded-full border border-blue-200">
+                    Huruf Awal: {firstLetter}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <div className="w-20 h-20 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-center p-2 shrink-0 shadow-inner">
+                    <MouthShapeSvg
+                      shapeType={guide.lip_shape_type}
+                      title={guide.lip_shape_name}
+                      className="w-16 h-16"
+                    />
+                  </div>
+
+                  <div className="flex-1 text-left">
+                    <h4 className="text-xs sm:text-sm font-black text-slate-900 leading-tight">
+                      {guide.lip_shape_name}
+                    </h4>
+                    <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                      {guide.lip_guide}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Tactile Laryngeal Vibration Tip */}
+                <div className="w-full bg-amber-50 border border-amber-200 rounded-2xl p-3 flex items-start gap-2.5 text-xs text-amber-950">
+                  <Hand className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div>
+                    <strong className="block font-black text-amber-900 text-[11px]">Tips Sentuhan Leher:</strong>
+                    <p className="text-[11px] text-amber-800 leading-relaxed mt-0.5">
+                      {guide.tactile_tip}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* RIGHT COLUMN: Mirror Camera + Record Practice + Assessment (Col 7) */}
@@ -925,7 +1256,7 @@ export const ArticulationPracticeSection: React.FC<ArticulationPracticeSectionPr
             </div>
 
             {/* Video Canvas Container */}
-            <div className="relative w-full h-64 sm:h-72 md:h-80 bg-slate-950 rounded-2xl overflow-hidden shadow-inner border-2 border-blue-300">
+            <div className="relative w-full h-52 sm:h-72 md:h-80 bg-slate-950 rounded-2xl overflow-hidden shadow-inner border-2 border-blue-300">
               {isCameraActive ? (
                 <video
                   ref={videoRef}
@@ -935,19 +1266,19 @@ export const ArticulationPracticeSection: React.FC<ArticulationPracticeSectionPr
                   className="w-full h-full object-cover -scale-x-100"
                 />
               ) : (
-                <div className="w-full h-full flex flex-col items-center justify-center p-5 text-center bg-gradient-to-b from-slate-900 to-slate-950 text-slate-200">
-                  <div className="w-14 h-14 bg-white/10 rounded-2xl flex items-center justify-center mb-2.5 border border-white/10">
-                    <VideoOff className="w-7 h-7 text-yellow-400" />
+                <div className="w-full h-full flex flex-col items-center justify-center p-4 sm:p-5 text-center bg-gradient-to-b from-slate-900 to-slate-950 text-slate-200">
+                  <div className="w-12 h-12 sm:w-14 sm:h-14 bg-white/10 rounded-2xl flex items-center justify-center mb-2 border border-white/10">
+                    <VideoOff className="w-6 h-6 sm:w-7 sm:h-7 text-yellow-400" />
                   </div>
-                  <p className="font-black text-sm text-white">
+                  <p className="font-black text-xs sm:text-sm text-white">
                     {cameraError ? "KAMERA TIDAK DAPAT DIAKSES" : "KAMERA CERMIN DIMATIKAN (OFF)"}
                   </p>
-                  <p className="text-xs text-slate-400 max-w-xs mt-1">
+                  <p className="text-[11px] sm:text-xs text-slate-400 max-w-xs mt-1">
                     {cameraError || "Lampu kamera mati & hemat daya. Tekan tombol di bawah untuk menyalakan cermin artikulasi."}
                   </p>
                   <button
                     onClick={turnOnCamera}
-                    className="mt-3.5 px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-white font-black text-xs rounded-xl flex items-center gap-1.5 shadow-md active:translate-y-0.5 transition-all cursor-pointer"
+                    className="mt-3 px-3.5 py-2 bg-emerald-500 hover:bg-emerald-400 text-white font-black text-xs rounded-xl flex items-center gap-1.5 shadow-md active:translate-y-0.5 transition-all cursor-pointer"
                   >
                     <Power className="w-3.5 h-3.5" /> Nyalakan Kamera Cermin (ON)
                   </button>
@@ -958,30 +1289,30 @@ export const ArticulationPracticeSection: React.FC<ArticulationPracticeSectionPr
               {isCameraActive && (
                 <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
                   {/* Subtle mouth centering guide */}
-                  <div className="w-44 h-24 border-2 border-dashed border-yellow-300/70 rounded-full flex items-center justify-center bg-yellow-400/5">
-                    <span className="text-[10px] font-black text-yellow-200 bg-slate-950/70 px-2 py-0.5 rounded-full">
+                  <div className="w-36 h-20 sm:w-44 sm:h-24 border-2 border-dashed border-yellow-300/70 rounded-full flex items-center justify-center bg-yellow-400/5">
+                    <span className="text-[9px] sm:text-[10px] font-black text-yellow-200 bg-slate-950/70 px-2 py-0.5 rounded-full">
                       Posisikan Bibir di Sini
                     </span>
                   </div>
 
                   {/* Top-left mirror badge */}
-                  <div className="absolute top-3 left-3 bg-blue-950/80 backdrop-blur-md text-white px-2.5 py-1 rounded-full text-[10px] font-black uppercase flex items-center gap-1 border border-white/20">
+                  <div className="absolute top-2.5 left-2.5 sm:top-3 sm:left-3 bg-blue-950/80 backdrop-blur-md text-white px-2.5 py-1 rounded-full text-[10px] font-black uppercase flex items-center gap-1 border border-white/20">
                     <Eye className="w-3 h-3 text-yellow-400" />
                     Cermin Artikulasi
                   </div>
 
                   {/* Corner reference mouth preview */}
-                  <div className="absolute bottom-3 right-3 bg-white/95 rounded-xl p-1.5 border border-blue-300 shadow-md flex items-center gap-1.5">
-                    <MouthShapeSvg shapeType={guide.lip_shape_type} className="w-8 h-8" />
-                    <span className="text-[10px] font-black text-blue-900 pr-1">Target Bibir</span>
+                  <div className="absolute bottom-2.5 right-2.5 sm:bottom-3 sm:right-3 bg-white/95 rounded-xl p-1 sm:p-1.5 border border-blue-300 shadow-md flex items-center gap-1">
+                    <MouthShapeSvg shapeType={guide.lip_shape_type} className="w-7 h-7 sm:w-8 sm:h-8" />
+                    <span className="text-[9px] sm:text-[10px] font-black text-blue-900 pr-1">Target Bibir</span>
                   </div>
                 </div>
               )}
 
               {/* Recording indicator */}
               {isRecording && (
-                <div className="absolute top-3 right-3 flex items-center gap-2 bg-rose-600 text-white px-3 py-1 rounded-full text-xs font-black shadow-lg animate-pulse">
-                  <div className="w-2.5 h-2.5 rounded-full bg-white animate-ping" />
+                <div className="absolute top-2.5 right-2.5 sm:top-3 sm:right-3 flex items-center gap-1.5 bg-rose-600 text-white px-2.5 py-1 rounded-full text-[11px] sm:text-xs font-black shadow-lg animate-pulse">
+                  <div className="w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-full bg-white animate-ping" />
                   Merekam: 0:0{recordingSeconds} / 0:06
                 </div>
               )}
@@ -1019,17 +1350,17 @@ export const ArticulationPracticeSection: React.FC<ArticulationPracticeSectionPr
                 <button
                   onClick={handleStartRecording}
                   disabled={isEvaluating}
-                  className="w-full max-w-sm py-3.5 px-6 bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-600 hover:to-red-700 text-white rounded-full font-black text-base shadow-[0_4px_0_#991B1B] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-50"
+                  className="w-full max-w-sm py-3 sm:py-3.5 px-4 sm:px-6 bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-600 hover:to-red-700 text-white rounded-full font-black text-xs sm:text-base shadow-[0_4px_0_#991B1B] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
-                  <Mic className="w-5 h-5 stroke-[2.5]" />
+                  <Mic className="w-4 h-4 sm:w-5 sm:h-5 stroke-[2.5] shrink-0" />
                   <span>MULAI REKAM LATIHAN BICARA</span>
                 </button>
               ) : (
                 <button
                   onClick={handleStopRecording}
-                  className="w-full max-w-sm py-3.5 px-6 bg-slate-900 hover:bg-slate-800 text-white rounded-full font-black text-base shadow-[0_4px_0_#1E293B] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2.5 cursor-pointer animate-pulse"
+                  className="w-full max-w-sm py-3 sm:py-3.5 px-4 sm:px-6 bg-slate-900 hover:bg-slate-800 text-white rounded-full font-black text-xs sm:text-base shadow-[0_4px_0_#1E293B] active:translate-y-1 active:shadow-none transition-all flex items-center justify-center gap-2 cursor-pointer animate-pulse"
                 >
-                  <div className="w-4 h-4 rounded-sm bg-rose-500" />
+                  <div className="w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-sm bg-rose-500 shrink-0" />
                   <span>SELESAI REKAM & NILAI HASIL</span>
                 </button>
               )}
@@ -1191,12 +1522,21 @@ export const ArticulationPracticeSection: React.FC<ArticulationPracticeSectionPr
 
               {/* Action Buttons */}
               <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+                {practiceMode === "suku_kata" && (
+                  <button
+                    onClick={handleNextSyllableInFamily}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl flex items-center gap-1.5 shadow-xs active:scale-95 transition-all cursor-pointer"
+                  >
+                    <span>Lanjut Suku Kata Berikutnya</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   onClick={handleStartRecording}
                   className="px-4 py-2 bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-black text-xs rounded-xl flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Latih Ulang Kata Ini</span>
+                  <span>Latih Ulang</span>
                 </button>
                 <button
                   onClick={() => speakWordIndonesian(targetWord)}

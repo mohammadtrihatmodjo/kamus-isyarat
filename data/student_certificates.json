@@ -1,0 +1,30 @@
+[
+  {
+    "id": "cert-1792379091814-qm51",
+    "nomorSertifikat": "AMI-IMUT/SMPLB/2026/001",
+    "studentName": "Tester",
+    "studentClass": "Kelas 8 SMPLB",
+    "temaLatihan": "Kosa Kata Video SIBI & Artikulasi Terpadu",
+    "guruNama": "Trihatmodjo, S.Pd",
+    "catatanGuru": "",
+    "skorRataRata": 90,
+    "totalLatihan": 5,
+    "kategoriKetuntasan": "Mahir",
+    "levelBadge": "Gold",
+    "tanggalTerbit": 1792379091814,
+    "statusKenaikan": "Skor Naik",
+    "riwayatKenaikan": [
+      {
+        "level": "Mahir",
+        "skor": 88,
+        "waktu": 1792379091814
+      },
+      {
+        "level": "Mahir",
+        "skor": 90,
+        "waktu": 1792379096959
+      }
+    ],
+    "previousLevel": "Mahir"
+  }
+]

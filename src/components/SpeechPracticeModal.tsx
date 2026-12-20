@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import {
   Mic,
   MicOff,
@@ -217,10 +218,10 @@ export const SpeechPracticeModal: React.FC<SpeechPracticeModalProps> = ({
     }
   };
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === "undefined") return null;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
+  return createPortal(
+    <div className="fixed inset-0 z-[110] flex items-center justify-center p-3 sm:p-5 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
       {/* Modal Container: Properly proportioned, max-h 92vh, flex layout */}
       <div className="relative w-full max-w-lg max-h-[92vh] bg-white rounded-[2rem] sm:rounded-[2.5rem] shadow-2xl border-4 border-yellow-300 flex flex-col overflow-hidden">
         
@@ -477,6 +478,7 @@ export const SpeechPracticeModal: React.FC<SpeechPracticeModalProps> = ({
         </div>
 
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

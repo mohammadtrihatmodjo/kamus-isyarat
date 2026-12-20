@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import {
   Volume2,
   Hand,
@@ -52,7 +53,16 @@ export const AlphabetSignDictionary: React.FC<AlphabetSignDictionaryProps> = ({
     return () => window.removeEventListener("sibi_sign_updated", handleUpdate);
   }, []);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
+  if (!isOpen || typeof document === "undefined") return null;
 
   const customDb = getCustomSignDatabase();
 
@@ -83,21 +93,40 @@ export const AlphabetSignDictionary: React.FC<AlphabetSignDictionaryProps> = ({
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
 
-    if (file.size > 5 * 1024 * 1024) {
-      alert("Ukuran gambar terlalu besar. Silakan pilih foto di bawah 5MB.");
-      return;
-    }
-
+    const targetLetter = selectedLetterKey;
     const reader = new FileReader();
     reader.onload = (event) => {
       const result = event.target?.result as string;
-      if (result) {
-        setCustomSignForLetter(selectedLetterKey, result);
-        setSaveFeedback(`Foto isyarat untuk huruf "${selectedLetterKey}" berhasil diperbarui!`);
+      if (!result) return;
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 440;
+        let w = img.width || 440;
+        let h = img.height || 440;
+        if (w > maxDim || h > maxDim) {
+          if (w > h) {
+            h = Math.round((h * maxDim) / w);
+            w = maxDim;
+          } else {
+            w = Math.round((w * maxDim) / h);
+            h = maxDim;
+          }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        const compressed = ctx
+          ? (ctx.drawImage(img, 0, 0, w, h), canvas.toDataURL("image/jpeg", 0.88))
+          : result;
+        setCustomSignForLetter(targetLetter, compressed);
+        setSaveFeedback(`Foto isyarat untuk huruf "${targetLetter}" berhasil diperbarui!`);
         setTimeout(() => setSaveFeedback(null), 3000);
-      }
+      };
+      img.src = result;
     };
     reader.readAsDataURL(file);
   };
@@ -110,8 +139,8 @@ export const AlphabetSignDictionary: React.FC<AlphabetSignDictionaryProps> = ({
     setTimeout(() => setSaveFeedback(null), 3000);
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
+  return createPortal(
+    <div className="fixed inset-0 z-[110] flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
       {/* Hidden File Input */}
       <input
         type="file"
@@ -426,11 +455,14 @@ export const AlphabetSignDictionary: React.FC<AlphabetSignDictionaryProps> = ({
         letter={selectedLetterKey}
         isOpen={isLiveCaptureOpen}
         onClose={() => setIsLiveCaptureOpen(false)}
+        onLetterChange={(nextChar) => setSelectedLetterKey(nextChar)}
         onSaved={(char) => {
+          setSelectedLetterKey(char);
           setSaveFeedback(`Foto isyarat huruf "${char}" berhasil diperbarui dari kamera!`);
           setTimeout(() => setSaveFeedback(null), 3500);
         }}
       />
-    </div>
+    </div>,
+    document.body
   );
 };
